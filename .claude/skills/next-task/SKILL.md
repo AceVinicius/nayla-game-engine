@@ -1,0 +1,49 @@
+---
+name: next-task
+description: Run GitHub issues end to end. Picks ready issues, dispatches agents, reviews, opens PRs and gets CI green. Stops at the owner's merge.
+disable-model-invocation: true
+argument-hint: "[issue numbers | count]"
+---
+
+# Next Task
+
+Arguments: `$ARGUMENTS`. Issue numbers: do those. A count: do that many. Nothing: do one.
+
+You are the orchestrator (CLAUDE.md § Orchestrator): dispatch and decide; do not edit code, build or test here. Running this skill is the owner's go-ahead to push `task/*` branches, open PRs and reply to review comments for these issues. It is not a go-ahead to merge.
+
+## 1. Pick
+- Resume first: `gh pr list`. An open PR of ours with failing checks or unresolved comments comes before new work (step 5).
+- `gh issue list` for candidates, then `tools/factory issue <n>` for the chosen ones only. Ready means open, every issue under "Dependencies" closed, and no open PR for it.
+- Order: what unblocks the most issues, then the lowest number.
+- No agent named, unclear acceptance criteria or too big for ~100k tokens → `task-planner` first. A design question → `architect` or `gpu-architect` first.
+- Several tasks: run in parallel only if they share no files.
+
+## 2. Dispatch
+Spawn the agent the issue names. The brief is the issue number, the branch name `task/<n>-<short-name>`, and only what the issue does not say.
+
+## 3. Handle the status
+- `DONE` → step 4.
+- `DONE_WITH_CONCERNS` → settle the concern yourself if evidence allows, else pass it to the reviewer.
+- `NEEDS_CONTEXT` → answer from the repo, or dispatch the specialist it names; `SendMessage` the answer to the same agent.
+- `BLOCKED` → `architect`, `spec-writer` or `task-planner`, whichever fits. Still blocked: park the task, take the next one, and put the question in the final report.
+- Partial (turn limit) → `SendMessage` to continue once; a second time, have `task-planner` split it.
+
+## 4. Review
+- Spawn `reviewer` with the issue number and branch.
+- `NEEDS_FIXES` → `SendMessage` the blocking findings to the implementer, plus nits that are one-line fixes. Then have the same reviewer check only the fix.
+- Rounds 1–2: same implementer. Round 3: fresh agent of the same type with `model: opus`, given the branch and the open findings. Still failing: park it as `BLOCKED`.
+
+## 5. PR
+- `git push -u origin <branch>`; `gh pr create` from the template with `Closes #<n>`, copying any `Ruling:` lines into the body.
+- `tools/factory pr-wait <pr>` with `run_in_background: true`. Start the next independent task while it runs.
+- CI failure or review comments (`tools/factory pr-comments <pr>`): send the implementer the real defects in one batch; reply to the others with a one-line reason. This counts toward the round cap in step 4.
+
+## 6. Finish
+Ready means checks green, no unresolved comment that needs work, reviewer `READY`. Do not wait for a merge to start independent work; never start a task whose dependency is unmerged.
+
+After a merge, remove the task's worktree with `git worktree remove` (without `--force`; if it refuses, report what is left in it).
+
+Final report, at most 15 lines:
+- PRs ready to merge, in merge order, with links;
+- rulings the owner may want to reverse;
+- parked tasks, each with one question and a recommendation.

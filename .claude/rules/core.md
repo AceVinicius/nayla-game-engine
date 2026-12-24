@@ -1,3 +1,10 @@
+---
+paths:
+  - "src/**"
+  - "include/**"
+  - "examples/**"
+---
+
 # Core Rules
 
 Portable, OS-independent, GPU-independent. No SDK/OS headers, no globals, explicit ownership.

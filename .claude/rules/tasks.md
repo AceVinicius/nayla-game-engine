@@ -26,4 +26,8 @@ Prefer:
 
 Size a task so one agent finishes it in about 100k tokens (CLAUDE.md § Effort & Tokens). Bigger means split it.
 
-Do not duplicate specification text inside tasks. See CLAUDE.md for escalation rules.
+Do not duplicate specification text inside tasks. See CLAUDE.md § Decision Ladder.
+
+## Ready for an agent
+
+A task that leaves choices open costs a round trip. Before creating it, settle or name each open choice: "agent decides", or the rule or ADR that decides it. Acceptance criteria must be checkable by a command or a test.
