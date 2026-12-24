@@ -19,6 +19,14 @@ Defects that reached review or Copilot more than once. Implementers check each c
 - **Padding**: no `memcmp` over structs that were assigned; compare fields.
 - **Portability**: GCC vs Clang vs MSVC warnings, C17 vs C23 constructs, feature-test macros, process-global library state.
 
+## Untrusted input and memory
+Data from files, the OS, a display server, the environment or a caller's sizes:
+- **Size arithmetic**: overflow in `count * size` or `offset + length` before allocating or indexing; signed/unsigned and narrowing conversions.
+- **Lengths and indices** are checked against the real buffer before use, and against a limit before allocating (a hostile count must not exhaust memory or loop forever).
+- **Strings**: no `strcpy`, `strcat`, `sprintf`, `gets`; no external text as a format string; termination is not assumed.
+- **Failure paths**: every allocation and OS call checked; partial state released once, no double free.
+- **Negative tests**: truncated, oversized, zero and maximum values return the specified error.
+
 ## Checks and scripts (grep, CMake, shell, CI)
 - **Line-based greps**: multi-declarator lines, parameter lists, indentation, comments, case, `#import`/`@import`; grep exit status 2 (error) counted as "no match".
 - **Exit status**: every command whose failure matters is checked, including `mktemp`, `cp` and `gh`; `die`/`exit` inside a helper aborts the whole script, so helpers whose failure is a result must `return`.

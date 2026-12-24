@@ -32,8 +32,8 @@ All subsystems are portable; switching backends MUST NOT require core/renderer c
 **Implementation layer** (`c-engineer`, `platform-engineer`, `gpu-backend-engineer`, `renderer-engineer`, `build-engineer`)
 - Code, builds, backends; follow contracts without redesigning
 
-**Validation layer** (`test-engineer`, `dependency-auditor`, `performance-engineer`, `reviewer`)
-- Tests, dependency direction, performance, final audit
+**Validation layer** (`test-engineer`, `performance-engineer`, `reviewer`)
+- Cross-subsystem test suites, performance, final review
 
 **→ Always use the most specialized agent for the task.**
 
@@ -71,9 +71,14 @@ Ask once, with a recommendation, and continue with other unblocked work meanwhil
 ## Workflow Stages
 
 ```
-Specification (define) → Architecture (design) → Tasks (decompose) 
-  → Implementation (build) → Tests (validate) → Audit (check) → Review (approve)
+/refine:    Goal → Design (only if a question is open) → Tasks, each criterion with its proof
+/next-task: Failing test → Code → factory check → Review (contract, security, quality) → PR + CI → owner merges
+            last task of a goal merged → Goal check
 ```
+
+- A standard task costs two agents: one implementer, who also writes the tests, and one `reviewer`. Add a specialist only when a question or a cross-subsystem test suite needs it.
+- Small tasks take a shorter path (`rules/tasks.md` § Lanes).
+- Tools gate, models advise: dependency direction, warnings, sanitizers and CodeQL are checked by tests and CI, never by an agent's opinion alone.
 
 Independent tasks run in parallel (one agent per task, each in its own worktree); dependent ones run in order.
 
@@ -86,7 +91,7 @@ Independent tasks run in parallel (one agent per task, each in its own worktree)
   | Architecture, GPU contract | Opus | high |
   | Specs, planning, review | Opus | medium |
   | Implementation, tests, build | Sonnet | medium |
-  | Mechanical audit | Haiku | low |
+  | Review of a small-lane task | Sonnet (`model: sonnet` on the call) | medium |
   | Orchestrating `/next-task` | Sonnet is enough | medium |
 
 - **Stuck tasks**: after two failed fix rounds, start a fresh agent of the same type with `model: opus` on the Agent call. Use `fable` only when Opus also failed and the owner agrees.
@@ -102,7 +107,7 @@ The main session is the most expensive context: every step re-reads its whole hi
 - **Parallel**: dispatch independent tasks (no shared files, no "blocked by") in one message, at most 3 implementers. One task needs one implementer: do not split it across agents, because coordination costs more than it saves.
 - **Keep the session short.** State lives in GitHub issues and PRs, so a restart loses nothing. Start a new session (or `/compact`) after each milestone or every 3–4 merged PRs, and whenever context passes ~200k.
 - **Briefs**: the issue number plus only what the issue does not already say; agents read it with `tools/factory issue <n>`.
-- **Workflow**: `/next-task` runs issues from selection to a reviewed, green PR.
+- **Workflow**: `/refine <goal>` turns a goal into issues; `/next-task` runs issues from selection to a reviewed, green PR.
 
 ## Compact Instructions
 

@@ -9,13 +9,15 @@ argument-hint: "[issue numbers | count]"
 
 Arguments: `$ARGUMENTS`. Issue numbers: do those. A count: do that many. Nothing: do one.
 
-You are the orchestrator (CLAUDE.md § Orchestrator): dispatch and decide; do not edit code, build or test here. Running this skill is the owner's go-ahead to push `task/*` branches, open PRs and reply to review comments for these issues. It is not a go-ahead to merge.
+You are the orchestrator (CLAUDE.md § Orchestrator): dispatch and decide; do not edit code, build or test here. Running this skill is the owner's go-ahead to push `task/*` branches, open PRs and reply to review comments for these issues, and to close a goal whose check found no gaps. It is not a go-ahead to merge.
 
 ## 1. Pick
 - Resume first: `gh pr list`. An open PR of ours with failing checks or unresolved comments comes before new work (step 5). Its agents are gone in a new session, so replace the implementer (below).
 - `gh issue list` for candidates, then `tools/factory issue <n>` for the chosen ones only. Ready means open, every issue under "Dependencies" closed, and no open PR for it.
+- Skip `GOAL:` issues, except one whose tasks are all closed: run its goal check (step 6).
+- Lane: use the issue's; if it has none, decide by rules/tasks.md § Lanes.
 - Order: what unblocks the most issues, then the lowest number.
-- No agent named, unclear acceptance criteria or too big for ~100k tokens → `task-planner` first. A design question → `architect` or `gpu-architect` first.
+- No agent named, unclear objective or too big for ~100k tokens → `task-planner` first. A design question → `architect` or `gpu-architect` first.
 - Several tasks: run in parallel only if they share no files.
 
 ## 2. Dispatch
@@ -32,7 +34,7 @@ Spawn the agent the issue names. The brief is the issue number, the branch name 
 - Partial (turn limit) → `SendMessage` to continue once; a second time, have `task-planner` split it.
 
 ## 4. Review
-- Spawn `reviewer` with the issue number and branch.
+- Spawn `reviewer` with the issue number and branch. Small lane: add `model: sonnet`, after checking with `git diff --stat origin/main...<branch>` that the change still fits the lane.
 - `NEEDS_FIXES` → `SendMessage` the blocking findings to the implementer, plus nits that are one-line fixes. Then have the same reviewer check only the fix.
 - Rounds 1–2: same implementer. Round 3: replace the implementer with a fresh agent of the same type and `model: opus`. Still failing: park it as `BLOCKED`.
 
@@ -45,6 +47,10 @@ Spawn the agent the issue names. The brief is the issue number, the branch name 
 Ready means checks green, no unresolved comment that needs work, reviewer `READY`. Do not wait for a merge to start independent work; never start a task whose dependency is unmerged.
 
 After a merge, remove the task's worktree with `git worktree remove` (without `--force`; if it refuses, report what is left in it).
+
+**Goal check**: when every task of a `GOAL:` issue is merged, spawn `reviewer` once with the goal number. Gaps → `task-planner` creates the missing tasks. No gaps → comment the evidence on the goal issue and close it.
+
+**Learn**: a blocking finding of a class not in `rules/defects.md` that has now appeared in two tasks → propose the one-line rule in the final report.
 
 Final report, at most 15 lines:
 - PRs ready to merge, in merge order, with links;
