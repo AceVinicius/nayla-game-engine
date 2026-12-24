@@ -2,6 +2,9 @@ Closes #
 
 ## What and why
 
+## Review findings
+Blocking defect classes the reviewer found, or "none".
+
 ## Checklist
 - [ ] Builds with zero warnings in Debug and Release
 - [ ] `ctest` passes in both (architecture checks included)
