@@ -91,14 +91,14 @@ Independent tasks run in parallel (one agent per task, each in its own worktree)
 
 - **Stuck tasks**: after two failed fix rounds, start a fresh agent of the same type with `model: opus` on the Agent call. Use `fable` only when Opus also failed and the owner agrees.
 - **Tools**: every agent lists its `tools`. Without a list it inherits every connected tool and pays for them on each step (issue #74).
-- **Per-task budget**: ~100k tokens for an implementation task, ~40k for a review. Past that, stop and report what is left; usually the task needs splitting.
+- **Per-task budget**: ~100k tokens for an implementation task, ~40k for a review. Past that, commit, stop and return `BLOCKED` with what is left; usually the task needs splitting.
 - **Delivery**: every agent follows `rules/delivery.md` (git, verification, output budget, report format). Briefs add only what is task-specific.
 - **Large files**: read by rule ID, section or line range; never load full diffs, logs or whole specs. Specs: `tools/factory toc <spec>` then `tools/factory rule <ID>…`; read a whole spec only when the task is a spec review.
 
 ## Orchestrator
 
 The main session is the most expensive context: every step re-reads its whole history. Measured: one session ran 3 days and about 20 PRs at a median 0.5M tokens per step, more than all its subagents together.
-- **Delegate, don't do.** No code edits, builds or test runs here. Review fixes go back to the implementer (`SendMessage`), not into the orchestrator's hands. Allowed here: git/gh plumbing, `tools/factory pr-wait`, merges.
+- **Delegate, don't do.** No code edits, builds or test runs here. Review fixes go back to the implementer (`SendMessage`), not into the orchestrator's hands. Allowed here: git/gh plumbing, `tools/factory pr-wait`, merges the owner asked for.
 - **Parallel**: dispatch independent tasks (no shared files, no "blocked by") in one message, at most 3 implementers. One task needs one implementer: do not split it across agents, because coordination costs more than it saves.
 - **Keep the session short.** State lives in GitHub issues and PRs, so a restart loses nothing. Start a new session (or `/compact`) after each milestone or every 3–4 merged PRs, and whenever context passes ~200k.
 - **Briefs**: the issue number plus only what the issue does not already say; agents read it with `tools/factory issue <n>`.

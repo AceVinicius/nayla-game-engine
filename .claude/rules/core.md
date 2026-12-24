@@ -3,6 +3,9 @@ paths:
   - "src/**"
   - "include/**"
   - "examples/**"
+  - "tests/**"
+  - "cmake/**"
+  - "**/CMakeLists.txt"
 ---
 
 # Core Rules

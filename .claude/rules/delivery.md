@@ -3,7 +3,7 @@
 How every implementation, test, build, spec and architecture agent works and reports. The orchestrator's brief adds only what is specific to the task.
 
 ## Git
-- You start in your own worktree. Branch from current `main` (`git fetch`, then `git switch -c <branch> origin/main`), or switch to the branch the brief names: `task/NNN-short-name` (NNN = issue), or `chore/short-name`.
+- Agents with `isolation: worktree` start in their own worktree; the others never switch the branch of the main checkout. Branch from current `main` (`git fetch`, then `git switch -c <branch> origin/main`), or switch to the branch the brief names: `task/NNN-short-name` (NNN = issue), or `chore/short-name`.
 - Commit body ends with `Closes #NNN` (first commit) or `Refs #NNN` (follow-ups), then `Co-Authored-By: Claude <your actual model> <noreply@anthropic.com>`.
 - Never push, open a PR, or comment on GitHub. The orchestrator does that.
 - Never revert with `git checkout`/`git restore` while you have uncommitted work: back up the file and restore the copy, or use `tools/factory prove`.
@@ -34,4 +34,4 @@ How every implementation, test, build, spec and architecture agent works and rep
 ## Decide, then record
 Follow CLAUDE.md § Decision Ladder: investigate, then decide what is reversible and record it as a `Ruling:`. Do not stop for a choice you can make. Finish and commit everything the open question does not touch before returning `NEEDS_CONTEXT` or `BLOCKED`.
 
-A ruling never changes a spec, ADR, public API or subsystem boundary, and never weakens a test or check. Those go to the specialist.
+A ruling never changes a spec, ADR, public API or subsystem boundary, and never weakens a test or check. Those go to the specialist, who commits them on a separate branch, `task/NNN-short-name-spec`; merge that branch into the task branch when the orchestrator names it.
