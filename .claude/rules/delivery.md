@@ -28,7 +28,7 @@ How every implementation, test, build, spec and architecture agent works and rep
 1. Branch and commit hash.
 2. Files changed, one line each.
 3. Acceptance: one line per criterion, `criterion → test or command → result`. If the issue names no proofs, derive the criteria from the rules it cites. Then Debug and Release counts, warnings.
-4. Proofs: each injection and the failure it produced.
+4. Proofs: each test-first failure or injection, with the failure line it produced.
 5. Not verified, and why.
 6. Rulings and deviations from the brief.
 
