@@ -425,7 +425,7 @@ Both come from libdecor when no decoration plugin is installed ([libdecor.c](htt
 
 ## 14. Migration impact
 
-Done (PRs #37–#43) except the Win32 backend (#34) and Linux windowing (ADR-012: selection and X11 #57, CI Xvfb #58 done, Wayland #59, CI Weston #60 done). The #45 amendment (`platform_wait_events`) is implemented by #50, in the rows marked #50.
+Done (PRs #37–#43) except the Win32 backend (#34) and Linux windowing (ADR-012: selection and X11 #57, CI Xvfb #58, Wayland #59 and CI Weston #60, all done). The #45 amendment (`platform_wait_events`) is implemented by #50, in the rows marked #50.
 
 | File | Change |
 |---|---|

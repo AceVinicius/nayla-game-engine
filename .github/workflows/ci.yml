@@ -61,7 +61,7 @@ jobs:
       # x11, wayland-client and libdecor-0; wayland-scanner (libwayland-bin) and
       # wayland-protocols supply the protocol glue. weston and libdecor's cairo
       # plugin are for the run (ADR-012 Decision 5); the trailing "-" keeps the
-      # GTK plugin, which libdecor-0-0 only recommends, out of CI.
+      # GTK plugin, which libdecor-0-0 only recommends, out of the Debug and Release jobs.
       - name: Install Linux backend dependencies
         run: |
           sudo apt-get update
@@ -91,10 +91,13 @@ jobs:
       # must run, so a missing window session fails it. Automatic selection picks
       # Wayland here; one extra run forces x11, against Xvfb (ADR-012 Decision 5).
       # Each window run prints its output and checks which system it really used.
+      # Wayland is checked again after the full run: had Weston died during it,
+      # auto selection would have fallen back to X11 and still passed.
       - name: Test
         run: |
           tools/ci/window-conformance.sh build WAYLAND
           ctest --test-dir build --output-on-failure
+          tools/ci/window-conformance.sh build WAYLAND
           NAYLA_LINUX_WINDOW_SYSTEM=x11 tools/ci/window-conformance.sh build X11
 
   ubuntu-release:
