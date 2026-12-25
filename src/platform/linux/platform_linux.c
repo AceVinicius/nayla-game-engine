@@ -6,6 +6,7 @@
  * No file-scope mutable state (PLATFORM-090): the ops tables are const and the
  * environment is read once, inside platform_init. */
 
+#include <limits.h>
 #include <stdalign.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -41,8 +42,10 @@ void platform_linux_request_close(PlatformWindow *window) {
         return;
     }
     window->should_close = true;
-    platform_queue_push(&window->platform->queue, window->platform->logger, window,
-                        PLATFORM_EVENT_WINDOW_CLOSE_REQUESTED, 0, 0);
+    if (!window->creating) {   /* creation queues no event (PLATFORM-041); the flag keeps the request */
+        platform_queue_push(&window->platform->queue, window->platform->logger, window,
+                            PLATFORM_EVENT_WINDOW_CLOSE_REQUESTED, 0, 0);
+    }
 }
 
 void platform_linux_enter_lost(Platform *platform, const char *detail) {
@@ -58,6 +61,14 @@ void platform_linux_enter_lost(Platform *platform, const char *detail) {
     }
 }
 
+int platform_linux_timeout_ms(uint64_t timeout_ns) {
+    if (timeout_ns == UINT64_MAX) {
+        return -1;
+    }
+    uint64_t ms = timeout_ns / 1000000u + (timeout_ns % 1000000u != 0 ? 1u : 0u);
+    return ms > (uint64_t)INT_MAX ? INT_MAX : (int)ms;
+}
+
 void platform_loss_init(PlatformLoss *loss) {
     atomic_init(&loss->lost, false);
     atomic_init(&loss->error, 0);
@@ -71,6 +82,9 @@ void platform_loss_move(PlatformLoss *to, const PlatformLoss *from) {
 }
 
 bool platform_linux_check_lost(Platform *platform) {
+    if (!platform->lost && platform->ops->poll_lost) {
+        platform->ops->poll_lost(platform);
+    }
     if (!platform->lost && atomic_load(&platform->loss.lost)) {
         char detail[64];
         (void)snprintf(detail, sizeof detail, "I/O error, errno %d", atomic_load(&platform->loss.error));

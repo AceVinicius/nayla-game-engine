@@ -21,6 +21,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -365,8 +366,22 @@ static int capture_begin(Capture *c) {
     return 0;
 }
 
-/* Restores stdout/stderr and returns the number of bytes written meanwhile. */
-static long capture_end(Capture *c) {
+/* PLAT-INV-9: the only lines that may appear, both written by libdecor when no
+ * decoration plugin is installed. The same list on every backend. */
+static bool capture_line_allowed(const char *line) {
+    static const char no_plugins[] = "No plugins found, falling back on no decorations\n";
+    static const char no_directory[] = "Couldn't open plugin directory: ";
+    size_t length = strlen(line);
+    if (length == 0 || line[length - 1] != '\n') {
+        return false;   /* whole lines only */
+    }
+    return strcmp(line, no_plugins) == 0 || strncmp(line, no_directory, sizeof no_directory - 1) == 0;
+}
+
+/* Restores stdout/stderr and returns the number of disallowed lines written
+ * meanwhile, or -1 if the capture cannot be read. `first` receives the first
+ * disallowed line. */
+static long capture_end(Capture *c, char *first, int first_size) {
     if (c->sink == NULL) {
         return -1;
     }
@@ -376,21 +391,33 @@ static long capture_end(Capture *c) {
     capture_dup2(c->saved_err, CAPTURE_STDERR_FD);
     capture_close(c->saved_out);
     capture_close(c->saved_err);
-    fseek(c->sink, 0, SEEK_END);
-    long bytes = ftell(c->sink);
+    long disallowed = fseek(c->sink, 0, SEEK_SET) == 0 ? 0 : -1;
+    char line[4096];   /* a longer line is split, and its first part is not whole */
+    while (disallowed >= 0 && fgets(line, (int)sizeof line, c->sink) != NULL) {
+        if (!capture_line_allowed(line)) {
+            if (disallowed == 0) {
+                (void)snprintf(first, (size_t)first_size, "%.*s", first_size - 1, line);
+            }
+            disallowed++;
+        }
+    }
+    if (ferror(c->sink)) {
+        disallowed = -1;
+    }
     fclose(c->sink);
     c->sink = NULL;
-    return bytes;
+    return disallowed;
 }
 
-/* PLAT-INV-9: a NULL logger discards diagnostics: no output, no crash, for a
- * full init, window, pump, destroy, shutdown run. All CHECKs run after the
- * streams are restored, so failures are visible. */
+/* PLAT-INV-9: with a NULL logger the engine writes nothing and nothing crashes,
+ * over a full init, window, pump, destroy, shutdown run. All CHECKs run after
+ * the streams are restored, so failures are visible. */
 static int test_null_logger_is_silent(void) {
     Capture cap;
+    char first[256] = "";
     int began = capture_begin(&cap);
     if (began != 0) {
-        capture_end(&cap);
+        capture_end(&cap, first, (int)sizeof first);
         CHECK(0, "could not redirect stdout and stderr for the output check");
     }
 
@@ -407,13 +434,14 @@ static int test_null_logger_is_silent(void) {
         }
         platform_shutdown(platform);
     }
-    long bytes = capture_end(&cap);
+    long disallowed = capture_end(&cap, first, (int)sizeof first);
 
     CHECK(pr == ENGINE_RESULT_SUCCESS, "platform_init with NULL logger returned %s",
           engine_result_name(pr));
     CHECK(wr == ENGINE_RESULT_SUCCESS, "platform_window_create with NULL logger returned %s",
           engine_result_name(wr));
-    CHECK(bytes == 0, "%ld byte(s) written with a NULL logger", bytes);
+    CHECK(disallowed == 0, "%ld disallowed line(s) written with a NULL logger (-1: unreadable), first: %s", disallowed,
+          first);
     return 0;
 }
 
