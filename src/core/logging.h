@@ -224,7 +224,7 @@ ENGINE_NODISCARD EngineResult engine_log_remove_sink(EngineLogger *logger,
  * otherwise ENGINE_RESULT_SUCCESS.
  * NOTE: Return type (ENGINE_NODISCARD EngineResult) follows CORE-LOG-080's
  * precedent, validating level against [TRACE, OFF]. If review disagrees,
- * that is a spec-writer question (CLAUDE.md § Escalation Rules).
+ * that is a spec-writer question (CLAUDE.md § Decision Ladder).
  * EXTERNALLY_SYNCHRONIZED: must not run concurrently with any logging.
  */
 ENGINE_NODISCARD EngineResult engine_log_set_level(EngineLogger *logger,

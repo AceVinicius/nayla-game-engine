@@ -7,6 +7,9 @@ title: "TASK-0NN: "
 ## Agent
 `agent-name`
 
+## Lane
+standard | small (`.claude/rules/tasks.md` § Lanes)
+
 ## Context
 
 ### Required
@@ -25,11 +28,11 @@ One clear outcome.
 ## Requirements
 - ...
 
-## Acceptance
-- [ ] ...
+## Trust boundary
+none | the untrusted input this task handles
 
-## Tests
-- ...
+## Acceptance
+- [ ] Criterion. Proof: test name, command or injection
 
 ## Non-Goals
 - ...
