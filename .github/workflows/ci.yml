@@ -141,6 +141,8 @@ jobs:
         run: |
           ctest --test-dir build -R contract/platform_window -V
           ctest --test-dir build --output-on-failure
+          # Back-to-back connections to one display must keep working (#82).
+          ctest --test-dir build -R contract/platform_window --repeat until-fail:50 --output-on-failure
 
       # Static analysis of the engine sources, Linux backend included. It shares
       # this job because it needs a finished build (the generated Wayland headers).
