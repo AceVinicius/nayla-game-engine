@@ -37,3 +37,11 @@ set_target_properties(test_c17_build PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRE
 target_include_directories(test_c17_build PRIVATE ${CMAKE_SOURCE_DIR})
 nayla_target_warnings(test_c17_build PEDANTIC_ERRORS)
 add_test(NAME architecture/c17_build COMMAND test_c17_build)
+
+# PR commands of tools/factory against a stub gh; Unix hosts with bash and jq.
+find_program(NAYLA_BASH bash)
+find_program(NAYLA_JQ jq)
+if(UNIX AND NAYLA_BASH AND NAYLA_JQ)
+  add_test(NAME architecture/factory_pr
+    COMMAND "${NAYLA_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/factory_pr.sh")
+endif()
