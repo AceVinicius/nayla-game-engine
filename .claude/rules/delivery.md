@@ -9,6 +9,7 @@ How every implementation, test, build, spec and architecture agent works and rep
 - Never revert with `git checkout`/`git restore` while you have uncommitted work: back up the file and restore the copy, or use `tools/factory prove`.
 
 ## Verify
+- A change only under `docs/`, `.claude/` or `*.md` needs no build: do not build or run `prove`. `tools/factory check` skips itself; report that it did.
 - New behavior or a bug fix starts with the test: write it from the acceptance criterion, see it fail for the right reason, then write the code. That failure is the test's proof; no extra injection is needed.
 - Before reporting, self-check every class in `rules/defects.md` that applies to your change. It lists what review keeps finding.
 - `tools/factory check`: every build of the gate, warnings as errors, full ctest. Zero warnings is the bar.

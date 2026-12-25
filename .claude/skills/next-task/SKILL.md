@@ -59,7 +59,7 @@ After a merge, remove the task's worktree with `git worktree remove` (without `-
 
 **Goal check**: a goal is due when `gh issue list --author <owner> --state open --search '"Parent: #<goal>" in:body'` succeeds and prints nothing, and the same search with `--state closed` prints at least one task (a merged PR closes its task). A failed command is unknown, not empty. Then spawn `reviewer` once with the goal number. Gaps → `task-planner` creates the missing tasks. No gaps → comment the evidence on the goal issue and close it.
 
-**Learn**: a blocking finding of a class not in `rules/defects.md` that an earlier PR also had (search the merged PR bodies; list the blocking classes found under "Review findings" in each PR body) → have `task-planner` create a task that adds the one-line rule to `rules/defects.md` (unless one is already open), and name it in the final report.
+**Learn**: a blocking finding of a class not in `rules/defects.md` that an earlier PR also had (search the bodies of the owner's merged PRs, `gh pr list --state merged --author <owner> --json number,body,isCrossRepository`, without cross-repository ones; list the blocking classes found under "Review findings" in each PR body) → have `task-planner` create a task that adds the one-line rule to `rules/defects.md` (unless one is already open), and name it in the final report.
 
 Final report, at most 15 lines:
 - PRs ready to merge, in merge order, with links;

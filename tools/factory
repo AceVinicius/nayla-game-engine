@@ -110,6 +110,25 @@ cmd_test() {
     run_tests "$type" "$regex" || exit 1
 }
 
+# True only when every change against origin/main (committed, uncommitted and
+# untracked) is under docs/ or .claude/, or is *.md: none of it can alter a
+# build. ci.yml's `changes` job uses the same set. Any doubt (git failure,
+# empty list) is false, so the gate builds.
+docs_only() {
+    local base files f
+    base="$(git -C "$PROJECT_DIR" merge-base origin/main HEAD 2>/dev/null)" || return 1
+    # The HEAD diff also lists a commit that the working tree has since undone.
+    files="$(git -C "$PROJECT_DIR" diff --name-only --no-renames "$base" HEAD -- \
+        && git -C "$PROJECT_DIR" diff --name-only --no-renames "$base" -- \
+        && git -C "$PROJECT_DIR" ls-files --others --exclude-standard)" || return 1
+    [ -n "$files" ] || return 1
+    # A loop, not `| grep -q`: under pipefail an early match could fail the
+    # pipeline and read as "no code changed".
+    while IFS= read -r f; do
+        case "$f" in ''|docs/*|.claude/*|*.md) ;; *) return 1 ;; esac
+    done <<<"$files" || return 1
+}
+
 # The pre-PR gate: both build types, warnings as errors, full ctest.
 # `check --ref <ref>` runs it on a temporary detached worktree of <ref>, so a
 # reviewer can build a branch without touching any checkout.
@@ -127,6 +146,10 @@ cmd_check() {
         echo "ref $2 @ $(git -C "$tree" rev-parse --short HEAD)"
         FACTORY_ROOT="$tree" "${BASH_SOURCE[0]}" check
         exit $?
+    fi
+    if docs_only; then
+        echo "check: build skipped, only docs/, .claude/ and *.md differ from origin/main"
+        exit 0
     fi
     local status=0 type out; out="$(mktemp)"
     for type in debug release; do
@@ -266,14 +289,18 @@ cmd_pr_wait() {
     gh_q api --paginate "repos/$REPO/pulls/$pr/comments" \
         -q "$JQ_TRUST.[]|select(.in_reply_to_id==null and .commit_id == \"$head\" and (.user.login|trusted))|\"  [\" + .path + \":\" + ((.line // .original_line)|tostring) + \"] (id \" + (.id|tostring) + \") \" + .body"
     # Reviews and thread-opening comments of this head by anyone else: a count.
-    local skipped
-    skipped="$({
-        gh_q api --paginate "repos/$REPO/pulls/$pr/reviews" \
-            -q "$JQ_TRUST[.[]|select(.commit_id == \"$head\" and (.user.login|trusted|not))]|length"
-        gh_q api --paginate "repos/$REPO/pulls/$pr/comments" \
-            -q "$JQ_TRUST[.[]|select(.in_reply_to_id==null and .commit_id == \"$head\" and (.user.login|trusted|not))]|length"
-    } | awk '{s += $1} END {print s + 0}')"
-    [ "$skipped" -eq 0 ] || echo "skipped $skipped review(s)/comment(s) by untrusted authors"
+    # One count per page; a failed call is unknown, never zero.
+    local skipped by_review by_comment
+    if by_review="$(gh_q api --paginate "repos/$REPO/pulls/$pr/reviews" \
+            -q "$JQ_TRUST[.[]|select(.commit_id == \"$head\" and (.user.login|trusted|not))]|length")" \
+        && by_comment="$(gh_q api --paginate "repos/$REPO/pulls/$pr/comments" \
+            -q "$JQ_TRUST[.[]|select(.in_reply_to_id==null and .commit_id == \"$head\" and (.user.login|trusted|not))]|length")"
+    then
+        skipped="$(printf '%s\n' "$by_review" "$by_comment" | awk '{s += $1} END {print s + 0}')"
+        [ "$skipped" -eq 0 ] || echo "skipped $skipped review(s)/comment(s) by untrusted authors"
+    else
+        echo "skipped count unknown (gh failed)"
+    fi
     gh_q pr view "$pr" --repo "$REPO" --json mergeStateStatus -q '"merge state: " + .mergeStateStatus'
     # gh pr checks follows the live head; the reviews above are pinned to $head.
     # A push during the wait would mix the two, so success needs the same head.

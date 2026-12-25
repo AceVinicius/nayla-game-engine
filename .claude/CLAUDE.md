@@ -71,7 +71,7 @@ Ask once, with a recommendation, and continue with other unblocked work meanwhil
 ## Workflow Stages
 
 ```
-/refine:    Goal → Design (only if a question is open) → Tasks, each criterion with its proof
+/refine:    Goal → Investigate (verdict) → Design (only if a question is open) → Tasks, each criterion with its proof
 /next-task: Failing test → Code → factory check → Review (contract, security, quality) → PR + CI → owner merges
             last task of a goal merged → Goal check
 ```
