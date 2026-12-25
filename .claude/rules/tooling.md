@@ -7,7 +7,7 @@ Use `tools/factory` for routine operations; it keeps output short:
 - `rule <ID>...`: print those `**<ID>` paragraphs of `docs/`; use instead of reading a spec.
 - `prove <file> <patch-cmd> <test-regex>`: inject, rebuild, test, restore; proves a check bites.
 - `build {debug|release|sanitize}`, `test {unit|contract|integration|architecture|all}`.
-- `pr-wait <pr>`: wait for CI and Copilot (one review per PR); exit 0 only if green, reviewed, all answered.
+- `pr-wait <pr>`: wait for CI and Copilot (one review per PR); exit 0 only if green, reviewed, all answered; else 1 CI failed, 8 CI unknown, 9 no review, 10 head moved, 11 unanswered, 12 threads unknown.
 - `pr-comments <pr>`: threads to answer or fix.
 - `pr-answer <pr> <id> fixed <sha>|declined "<reason>" ...`: reply to and resolve Copilot threads.
 - `issue <n>`: title, state, body of an owner's issue; use instead of `gh issue view`.

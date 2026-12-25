@@ -185,7 +185,7 @@ wait_later_head() {
     review "$BOT[bot]" "$OLD_SHA" "### Old review"
     answered
     run pr-wait 5
-    rc_is 0 && requests 0 && out_has "unanswered: 0" && out_has "copilot: reviewed"
+    rc_is 0 && requests 0 && out_has "unanswered: 0" && out_has "copilot: ### Old review"
 }
 
 wait_requests_once() {
@@ -213,19 +213,42 @@ wait_unanswered_open() { unanswered false false; }
 wait_unanswered_outdated() { unanswered false true; }
 wait_unanswered_resolved() { unanswered true false; }
 
-# Nothing to act on: three lines. A skipped check, a clean merge state and the
-# review's text are not printed.
+# Nothing to act on: three lines. A skipped check beside a passed one, a clean
+# merge state and the review's prose are not printed.
 wait_quiet() {
     printf 'build\tpass\t1m\turl\ndocs\tskipping\t0\turl\n' >"$FIX/checks.json"
     answered
     run pr-wait 5
-    rc_is 0 && [ "$OUT" = $'PR 5 @ 1111111: checks PASS\ncopilot: reviewed\nunanswered: 0' ] || fail "not quiet"
+    rc_is 0 && [ "$OUT" = $'PR 5 @ 1111111: checks PASS\ncopilot: ### Looks fine\nunanswered: 0' ] || fail "not quiet"
 }
 wait_merge_dirty() {
     echo "{\"mergeStateStatus\":\"DIRTY\"}" >"$FIX/merge.json"
     answered
     run pr-wait 5
     out_has "merge state: DIRTY"
+}
+wait_merge_unknown() {
+    : >"$FIX/merge.fail"
+    answered
+    run pr-wait 5
+    out_has "merge state: unknown"
+}
+wait_all_skipped() {
+    printf 'build\tskipping\t0\turl\ndocs\tskipping\t0\turl\n' >"$FIX/checks.json"
+    answered
+    run pr-wait 5
+    out_has "  build: skipping" && out_has "  docs: skipping"
+}
+# The latest Copilot review's headings only; without any, just that it arrived.
+wait_verdict_latest() {
+    jq -nc --arg l "$BOT[bot]" --arg c "$HEAD_SHA" '[{user: {login: $l}, commit_id: $c, body: "### Old verdict"},
+        {user: {login: $l}, commit_id: $c, body: "### Needs a closer look\r\nprose"}]' >"$FIX/reviews.json"
+    answered
+    run pr-wait 5
+    out_has "copilot: ### Needs a closer look" && out_has "Old verdict" 0 && out_has prose 0 || return 1
+    review "$BOT[bot]" "$HEAD_SHA" "prose"
+    run pr-wait 5
+    out_has "copilot: reviewed" && out_has prose 0
 }
 comments_compact() {
     threads false "$(thread T1 false false "$(comment 10 "$BOT" $'one\r\n\r\ntwo')")" \

@@ -310,7 +310,7 @@ list_threads() {
 
 # Waits for every CI check on a PR, requests a Copilot review if the PR has none
 # (on any head) and none is pending. Prints only what needs attention: the
-# verdict, failing checks and log lines, whether a review arrived, the threads.
+# verdict, failing checks and log lines, the review's headings, the threads.
 cmd_pr_wait() {
     local pr="${1:-}"; is_number "$pr" || die "usage: factory pr-wait <pr-number>"
     local head n i
@@ -359,7 +359,11 @@ cmd_pr_wait() {
     [ $rc -eq 0 ] && verdict=PASS
     [ $rc -eq 1 ] && verdict=FAIL
     echo "PR $pr @ ${head:0:7}: checks $verdict"
-    gh_q pr checks "$pr" --repo "$REPO" | awk -F'\t' '$2 != "pass" && $2 != "skipping" {print "  " $1 ": " $2}'
+    # Skipped checks are noise unless nothing but them ran.
+    gh_q pr checks "$pr" --repo "$REPO" | awk -F'\t' '
+        $2 == "skipping" { skipped = skipped "  " $1 ": " $2 "\n"; n++; next }
+        $2 != "pass" { print "  " $1 ": " $2 }
+        END { if (n && n == NR) printf "%s", skipped }'
     if [ $rc -eq 1 ]; then
         local run; run="$(gh_q run list --repo "$REPO" --commit "$head" --workflow CI --limit 1 --json databaseId -q '.[0].databaseId')"
         [ -n "$run" ] && gh_q run view "$run" --repo "$REPO" --log-failed | grep -E 'error|Error|FAILED|✗' | sed 's/^.*Z //' | head -20
@@ -373,7 +377,13 @@ cmd_pr_wait() {
         ''|*[!0-9]*|0)
             echo "copilot: no review received (timed out or API error)"
             [ $rc -eq 0 ] && rc=9 ;;
-        *) echo "copilot: reviewed" ;;
+        *)
+            # The latest review's "###" lines: its verdict, even with no thread.
+            local verdicts
+            verdicts="$(gh_q api --paginate "repos/$REPO/pulls/$pr/reviews" \
+                -q "$JQ_TRUST.[]|select(.user.login|copilot)|(.body // \"\")|split(\"\n\")|map(select(test(\"^### \"))|rtrimstr(\"\r\"))|join(\" \")|if . == \"\" then \"reviewed\" else . end")" \
+                || verdicts="reviewed, verdict unknown"
+            echo "copilot: ${verdicts##*$'\n'}" ;;
     esac
     local threads=0
     list_threads "$pr" || threads=$?
@@ -389,7 +399,9 @@ cmd_pr_wait() {
     else
         echo "skipped count unknown (gh failed)"
     fi
-    gh_q pr view "$pr" --repo "$REPO" --json mergeStateStatus -q 'select(.mergeStateStatus != "CLEAN") | "merge state: " + .mergeStateStatus'
+    local merge
+    merge="$(gh_q pr view "$pr" --repo "$REPO" --json mergeStateStatus -q .mergeStateStatus)" || merge=""
+    [ "$merge" = CLEAN ] || echo "merge state: ${merge:-unknown}"
     # gh pr checks follows the live head; the verdict above names $head.
     # A push during the wait would mix the two, so success needs the same head.
     local now; now="$(gh_q pr view "$pr" --repo "$REPO" --json headRefOid -q .headRefOid)"
