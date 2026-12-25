@@ -530,6 +530,8 @@ static int check_native_record(Platform *platform, PlatformWindow *window) {
 
     const NativeRow *row = native_row_for(native.type);
     CHECK(row != NULL, "native type %d is not in the PLATFORM-071 table", (int)native.type);
+    /* For the log only: tools/ci/window-conformance.sh reads which system ran. */
+    printf("native window type: %s\n", row->name);
     CHECK((native.display == NULL) == row->display_null, "%s: display is %s", row->name,
           native.display == NULL ? "NULL" : "non-NULL");
     CHECK((native.window == NULL) == row->window_null, "%s: window is %s", row->name,

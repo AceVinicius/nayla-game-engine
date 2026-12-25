@@ -59,17 +59,22 @@ jobs:
 
       # Linux backend build dependencies (ADR-012 follow-up 2): pkg-config finds
       # x11, wayland-client and libdecor-0; wayland-scanner (libwayland-bin) and
-      # wayland-protocols supply the protocol glue.
+      # wayland-protocols supply the protocol glue. weston and libdecor's cairo
+      # plugin are for the run (ADR-012 Decision 5); the trailing "-" keeps the
+      # GTK plugin, which libdecor-0-0 only recommends, out of CI.
       - name: Install Linux backend dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libx11-dev libwayland-dev libwayland-bin wayland-protocols libdecor-0-dev xvfb x11-utils
+          sudo apt-get install -y pkg-config libx11-dev libwayland-dev libwayland-bin wayland-protocols libdecor-0-dev xvfb x11-utils weston libdecor-0-plugin-1-cairo libdecor-0-plugin-1-gtk-
 
-      # Display server (ADR-012 Decision 5, PLATFORM-101): window conformance needs
-      # one, so Xvfb runs and no job declares a headless host. Tests start only
-      # after the X display answers.
+      # Display servers (ADR-012 Decision 5, PLATFORM-101): window conformance
+      # needs them, so both run and no job declares a headless host. Tests start
+      # only after the X display answers and the Wayland socket exists.
       - name: Start Xvfb
         run: tools/ci/start-display.sh
+
+      - name: Start Weston
+        run: tools/ci/start-weston.sh
 
       # Warnings are errors: the project's bar is zero warnings.
       - name: Configure
@@ -83,12 +88,14 @@ jobs:
 
       # Includes the architecture tests (no OS/GPU includes, no globals, ...).
       # No job declares a headless host (PLATFORM-101): contract/platform_window
-      # must run, so a missing window session fails it. It runs against Xvfb with
-      # automatic selection. The -V line prints the test's output.
+      # must run, so a missing window session fails it. Automatic selection picks
+      # Wayland here; one extra run forces x11, against Xvfb (ADR-012 Decision 5).
+      # Each window run prints its output and checks which system it really used.
       - name: Test
         run: |
-          ctest --test-dir build -R contract/platform_window -V
+          tools/ci/window-conformance.sh build WAYLAND
           ctest --test-dir build --output-on-failure
+          NAYLA_LINUX_WINDOW_SYSTEM=x11 tools/ci/window-conformance.sh build X11
 
   ubuntu-release:
     needs: changes
@@ -145,7 +152,7 @@ jobs:
         env:
           NAYLA_LINUX_WINDOW_SYSTEM: x11
         run: |
-          ctest --test-dir build -R contract/platform_window -V
+          tools/ci/window-conformance.sh build X11
           ctest --test-dir build --output-on-failure
           # Back-to-back connections to one display must keep working (#82).
           ctest --test-dir build -R contract/platform_window --repeat until-fail:50 --output-on-failure
