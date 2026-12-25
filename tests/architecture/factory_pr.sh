@@ -24,7 +24,9 @@ case "$args" in
     *resolveReviewThread*) name=resolve ;;
     *reviewThreads*) name=threads ;;
     *"/replies "*) name=reply ;;
-    *requested_reviewers*) name=requested ;;
+    *reviewRequests*) name=requested ;;
+    # What REST really says while Copilot is pending: nobody is requested.
+    *requested_reviewers*) name=rest_requested ;;
     *"/reviews"*) name=reviews ;;
     *"/commits --"*|*"/commits -q"*) name=commits ;;
     *check-runs*) name=check_runs ;;
@@ -49,8 +51,11 @@ OLD_SHA=2222222222222222222222222222222222222222
 MARK=EVILMARKER
 BOT=copilot-pull-request-reviewer
 
-# comment <id> <login> <body>
-comment() { jq -nc --argjson i "$1" --arg l "$2" --arg b "$3" '{databaseId: $i, author: {login: $l}, body: $b}'; }
+# comment <id> <login> <body> [state]
+comment() {
+    jq -nc --argjson i "$1" --arg l "$2" --arg b "$3" --arg s "${4:-SUBMITTED}" \
+        '{databaseId: $i, state: $s, author: {login: $l}, body: $b}'
+}
 # thread <node-id> <resolved> <outdated> <comment>...
 thread() {
     local id="$1" res="$2" old="$3"; shift 3
@@ -67,6 +72,14 @@ threads() {
 # review <login> <commit> <body>
 review() { jq -nc --arg l "$1" --arg c "$2" --arg b "$3" '[{user: {login: $l}, commit_id: $c, body: $b}]' >"$FIX/reviews.json"; }
 
+# requested [bot-login]...: the pending review requests, as GraphQL returns them.
+requested() {
+    { [ $# -eq 0 ] || printf '%s\n' "$@"; } | jq -Rsc \
+        '{data: {repository: {pullRequest: {reviewRequests: {nodes:
+            [split("\n")[] | select(. != "") | {requestedReviewer: {__typename: "Bot", login: .}}]}}}}}' \
+        >"$FIX/requested.json"
+}
+
 # A fresh PR: green CI, one Copilot review of this head, one unanswered
 # Copilot thread (comment 10), and every write succeeds.
 fixtures() {
@@ -77,7 +90,8 @@ fixtures() {
     cp "$FIX/head.json" "$FIX/merge.json"
     echo '{"total_count":1}' >"$FIX/check_runs.json"
     printf 'build\tpass\t1m\turl\n' >"$FIX/checks.json"
-    echo '{"users":[],"teams":[]}' >"$FIX/requested.json"
+    requested
+    echo '{"users":[],"teams":[]}' >"$FIX/rest_requested.json"
     echo "[{\"sha\":\"$OLD_SHA\"}]" >"$FIX/commits.json"
     review "$BOT[bot]" "$HEAD_SHA" "### Looks fine"
     threads false "$(thread T1 false false "$(comment 10 "$BOT" "finding one")")"
@@ -180,7 +194,7 @@ wait_requests_once() {
 
 wait_pending() {
     echo '[]' >"$FIX/reviews.json"
-    echo '{"users":[{"login":"Copilot"}],"teams":[]}' >"$FIX/requested.json"
+    requested "$BOT"
     answered
     run pr-wait 5
     rc_is 9 && requests 0
@@ -195,6 +209,13 @@ unanswered() {
 wait_unanswered_open() { unanswered false false; }
 wait_unanswered_outdated() { unanswered false true; }
 wait_unanswered_resolved() { unanswered true false; }
+
+# The owner's reply in an unsubmitted review is visible to no one else.
+pending_reply() {
+    threads false "$(thread T1 false false "$(comment 10 "$BOT" "finding one")" "$(comment 11 owner draft PENDING)")"
+}
+wait_unanswered_pending_reply() { pending_reply; run pr-wait 5; rc_is 11 && out_has "unanswered: 1"; }
+answer_pending_reply() { pending_reply; run pr-answer 5 10 declined why; rc_is 0 && replies 1 && resolves 1; }
 
 # A body cannot forge the count line: its own lines are indented.
 wait_unanswered_forged() {
@@ -215,9 +236,12 @@ wait_unknown_pages() {
     never_ok && rc_is 12 && out_has "more than 100 threads"
 }
 wait_unknown_reviews() { answered; : >"$FIX/reviews.fail"; never_ok && requests 0; }
-wait_unknown_requested() {
-    answered; echo '[]' >"$FIX/reviews.json"; : >"$FIX/requested.fail"
-    never_ok && requests 0
+# unknown_requested <command>: no review, and the pending requests are unknown.
+unknown_requested() { answered; echo '[]' >"$FIX/reviews.json"; "$@"; never_ok && requests 0; }
+wait_unknown_requested() { unknown_requested touch "$FIX/requested.fail"; }
+wait_unknown_requested_empty() { unknown_requested cp /dev/null "$FIX/requested.json"; }
+wait_unknown_requested_null() {
+    unknown_requested eval 'echo "{\"data\":{\"repository\":{\"pullRequest\":null}}}" >"$FIX/requested.json"'
 }
 
 untrusted_hidden() {

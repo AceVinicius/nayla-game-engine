@@ -255,7 +255,8 @@ def trusted: owner or copilot; '
 is_number() { [[ "$1" =~ ^[0-9]+$ ]]; }
 
 # Review threads of PR $1 through the jq filter $2, where $t is the connection.
-# A thread is answered when the owner commented in it, whatever its state.
+# A thread is answered when the owner commented in it, whatever the thread's
+# state; a PENDING comment (unsubmitted review) does not count.
 # Fails on a gh error and on an empty answer: both are unknown.
 threads_q() {
     local out
@@ -265,8 +266,8 @@ threads_q() {
           repository(owner: $owner, name: $name) { pullRequest(number: $pr) {
             reviewThreads(first: 100) { pageInfo { hasNextPage } nodes {
               id isResolved isOutdated path line originalLine
-              comments(first: 100) { nodes { databaseId author { login } body } } } } } } }' \
-        -q "$JQ_TRUST"'def answered: any(.comments.nodes[]; .author.login | owner);
+              comments(first: 100) { nodes { databaseId state author { login } body } } } } } } }' \
+        -q "$JQ_TRUST"'def answered: any(.comments.nodes[]; (.author.login | owner) and .state != "PENDING");
             .data.repository.pullRequest.reviewThreads as $t | '"$2")" || return 1
     [ -n "$out" ] || return 1
     printf '%s\n' "$out"
@@ -321,9 +322,20 @@ cmd_pr_wait() {
             -q "$JQ_TRUST[.[]|select(.user.login|copilot)]|length")" || return 1
         printf '%s' "$out" | awk '{s += $1} END {if (NR) print s}'
     }
+    # Pending Copilot requests: a count, or nothing if the query failed. GraphQL,
+    # because REST requested_reviewers does not list a pending Copilot.
+    copilot_requests() {
+        # shellcheck disable=SC2016 # GraphQL variables, not shell
+        gh_q api graphql -f owner="$OWNER" -f name="${REPO#*/}" -F pr="$pr" -f query='
+            query($owner: String!, $name: String!, $pr: Int!) {
+              repository(owner: $owner, name: $name) { pullRequest(number: $pr) {
+                reviewRequests(first: 100) { nodes {
+                  requestedReviewer { __typename ... on Bot { login } } } } } } }' \
+            -q "$JQ_TRUST"'[.data.repository.pullRequest.reviewRequests.nodes[]
+                | select(.requestedReviewer.login | copilot)] | length'
+    }
     # Request only when both answers are a definite zero.
-    if [ "$(copilot_reviews)" = 0 ] && [ "$(gh_q api "repos/$REPO/pulls/$pr/requested_reviewers" \
-            -q "$JQ_TRUST[.users[]|select(.login|copilot)]|length")" = 0 ]; then
+    if [ "$(copilot_reviews)" = 0 ] && [ "$(copilot_requests)" = 0 ]; then
         gh pr edit "$pr" --repo "$REPO" --add-reviewer copilot-pull-request-reviewer >/dev/null 2>&1
     fi
     # Bounded wait (about 40 min): gh's --watch alone can hang on a stuck check.
