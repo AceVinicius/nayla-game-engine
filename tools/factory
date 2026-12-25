@@ -8,6 +8,9 @@ set -uo pipefail
 PROJECT_DIR="${FACTORY_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 BUILD_DEBUG="$PROJECT_DIR/cmake-build-debug"
 BUILD_RELEASE="$PROJECT_DIR/cmake-build-release"
+BUILD_SANITIZE="$PROJECT_DIR/cmake-build-sanitize"
+# Debug with ASan and UBSan. Keep equal to the `sanitizers` job in .github/workflows/ci.yml.
+SANITIZE_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
 REPO="${FACTORY_REPO:-AceVinicius/nayla-game-engine}"
 
 die() { echo "factory: $*" >&2; exit 2; }
@@ -16,11 +19,12 @@ build_dir() {
     case "$1" in
         debug) echo "$BUILD_DEBUG" ;;
         release) echo "$BUILD_RELEASE" ;;
-        *) die "build type must be debug or release" ;;
+        sanitize) echo "$BUILD_SANITIZE" ;;
+        *) die "build type must be debug, release or sanitize" ;;
     esac
 }
 
-cmake_type() { [ "$1" = debug ] && echo Debug || echo Release; }
+cmake_type() { [ "$1" = release ] && echo Release || echo Debug; }
 
 # Ninja has exact timestamps; Makefiles compare at 1-second resolution, which
 # lets a fast edit-and-revert leave stale binaries. An existing build directory
@@ -31,10 +35,13 @@ configure() {
     if [ ! -f "$dir/CMakeCache.txt" ] && command -v ninja >/dev/null 2>&1; then
         gen=(-G Ninja)
     fi
+    # Objective-C too: the macOS backend is a .m file. Elsewhere it is an unused variable.
+    local flags=()
+    [ "$type" = sanitize ] && flags=("-DCMAKE_C_FLAGS=$SANITIZE_FLAGS" "-DCMAKE_OBJC_FLAGS=$SANITIZE_FLAGS")
     # Returns (never exits): a configure-time check firing is a result that
     # `prove` and `check` must report, not a reason to abort.
     local log; log="$(mktemp)" || return 1
-    cmake -S "$PROJECT_DIR" -B "$dir" ${gen[@]+"${gen[@]}"} \
+    cmake -S "$PROJECT_DIR" -B "$dir" ${gen[@]+"${gen[@]}"} ${flags[@]+"${flags[@]}"} \
         -DCMAKE_BUILD_TYPE="$(cmake_type "$type")" \
         -DCMAKE_COMPILE_WARNING_AS_ERROR=ON >"$log" 2>&1
     local rc=$?
@@ -88,6 +95,9 @@ run_tests() {
     if [ $rc -eq 0 ]; then
         grep -E 'tests passed|Skipped' "$log" | tail -3
     else
+        # Sanitizer reports end in a long shadow-memory dump that would push the
+        # error and its stack out of the tail, so those come first.
+        grep -E 'ERROR: [A-Za-z]+Sanitizer|runtime error:|^ +#[0-4] 0x' "$log" | head -12
         grep -vE '^\s*(Start|[0-9]+/[0-9]+ Test .* Passed)' "$log" | tail -40
     fi
     rm -f "$log"
@@ -104,13 +114,13 @@ cmd_test() {
     case "$kind" in
         unit|contract|integration|architecture) regex="^$kind/" ;;
         all) regex="" ;;
-        *) die "usage: factory test {unit|contract|integration|architecture|all} [debug|release]" ;;
+        *) die "usage: factory test {unit|contract|integration|architecture|all} [debug|release|sanitize]" ;;
     esac
     [ -d "$(build_dir "$type")" ] || build "$type" || exit 1
     run_tests "$type" "$regex" || exit 1
 }
 
-# The pre-PR gate: both build types, warnings as errors, full ctest.
+# The pre-PR gate: Debug, Release and Debug with ASan+UBSan; warnings as errors, full ctest.
 # `check --ref <ref>` runs it on a temporary detached worktree of <ref>, so a
 # reviewer can build a branch without touching any checkout.
 cmd_check() {
@@ -129,7 +139,7 @@ cmd_check() {
         exit $?
     fi
     local status=0 type out; out="$(mktemp)"
-    for type in debug release; do
+    for type in debug release sanitize; do
         if build "$type" clean && run_tests "$type" >"$out"; then
             echo "$type: OK ($(grep -oE '[0-9]+% tests passed.*' "$out"))"
         else
@@ -301,7 +311,7 @@ cmd_pr_comments() {
 
 cmd_status() {
     local type dir
-    for type in debug release; do
+    for type in debug release sanitize; do
         dir="$(build_dir "$type")"
         if [ -f "$dir/CMakeCache.txt" ]; then
             echo "$type: configured ($(sed -n 's/^CMAKE_GENERATOR:INTERNAL=//p' "$dir/CMakeCache.txt"))"
