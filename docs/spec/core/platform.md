@@ -441,3 +441,5 @@ Backend mapping for PLATFORM-055 (informative, not normative; each backend still
 | Wayland | Pump first with a non-blocking `libdecor_dispatch(ctx, 0)`. If that queued an engine event or changed window state, return without blocking; only otherwise block in `libdecor_dispatch(ctx, ms)`, then pump. `EINTR`/`EAGAIN` are retried or ignored, not loss (ADR-012 Decisions 4 and 6). |
 
 The suggested order is: header + `native.h` + static/grep checks (no backend needed), then the time/thread-only `engine_platform_linux` plus `engine_platform_win32` and `engine_platform_macos` with the conformance suite, then `main.c`. Linux windowing follows ADR-012's order: #57, #58, #59, #60. The one behaviour change is #50's: `main.c`'s loop waits instead of spinning.
+
+<!-- probe -->
