@@ -1,0 +1,96 @@
+#!/bin/bash
+# The CI gate (issue #87): tools/ci/ci-ok.sh accepts only the allowed results,
+# and the `ci-ok` job of ci.yml needs, and passes to it, every other job.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+GATE="$ROOT/tools/ci/ci-ok.sh"
+WORKFLOW="$ROOT/.github/workflows/ci.yml"
+status=0
+
+fail() { echo "FAIL: $*"; status=1; }
+
+# verdict <pass|fail> <name> [argument]...
+verdict() {
+    local want="$1" name="$2" got=pass rc=0; shift 2
+    "$GATE" "$@" >/dev/null 2>&1 || rc=$?
+    # 1 is the gate's "no"; anything else (missing script, shell error) is not a verdict.
+    case "$rc" in 0) ;; 1) got=fail ;; *) got="exit $rc" ;; esac
+    [ "$got" = "$want" ] || fail "$name: want $want, got $got"
+}
+
+#        want  name                       changes   code    job results
+verdict pass "all success"                success   true    success success success
+verdict pass "success with code=false"    success   false   success success success
+verdict pass "skipped with code=false"    success   false   skipped skipped skipped
+verdict fail "one failure"                success   true    success failure success
+verdict fail "one failure, code=false"    success   false   skipped failure skipped
+verdict fail "one cancelled"              success   true    success success cancelled
+verdict fail "one cancelled, code=false"  success   false   cancelled skipped skipped
+verdict fail "skipped with code=true"     success   true    success skipped success
+verdict fail "changes failed"             failure   true    success success success
+verdict fail "changes skipped"            skipped   false   skipped skipped skipped
+verdict fail "empty changes"              ""        true    success success success
+verdict fail "empty code"                 success   ""      success success success
+verdict fail "unknown code"               success   yes     success success success
+verdict fail "unknown result"             success   true    success maybe success
+verdict fail "unknown result, code=false" success   false   skipped maybe skipped
+verdict fail "empty result"               success   true    success "" success
+verdict fail "empty result, code=false"   success   false   "" skipped skipped
+verdict fail "no arguments"
+verdict fail "no code"                    success
+verdict fail "no job results"             success   true
+
+# The job keys under `jobs:`. A line at that depth which is not a plain key
+# prints as "?", so the comparison below fails instead of missing a job.
+jobs_of() {
+    awk '/^jobs:/ { in_jobs = 1; next }
+         in_jobs && /^[^ #]/ { in_jobs = 0 }
+         in_jobs && /^  [^ #]/ {
+             if ($0 ~ /^  [A-Za-z0-9_-]+:[ ]*(#.*)?$/) { sub(/:.*/, ""); sub(/^  /, ""); print }
+             else print "?"
+         }' "$1"
+}
+
+# wired <workflow>: prints why the gate does not cover every job; silent if it does.
+wired() {
+    local block jobs needs job var run want
+    block="$(awk '/^  ci-ok:/ { on = 1; next } on && /^(  )?[^ #]/ { on = 0 } on' "$1")"
+    [ -n "$block" ] || { echo "no ci-ok job"; return; }
+    printf '%s\n' "$block" | grep -qx '    if: always()' || echo "ci-ok lacks 'if: always()'"
+    jobs="$(jobs_of "$1" | grep -vx 'ci-ok' | sort)"
+    needs="$(printf '%s\n' "$block" | sed -n 's/^    needs: \[\(.*\)\]$/\1/p' | tr -d ' ' | tr ',' '\n' | sort)"
+    [ -n "$jobs" ] && [ "$jobs" = "$needs" ] \
+        || echo "ci-ok needs [$(echo $needs)], the other jobs are [$(echo $jobs)]"
+    run="$(printf '%s\n' "$block" | sed -n 's|^ *run: tools/ci/ci-ok\.sh ||p')"
+    # The script reads `changes` first and its `code` output second.
+    want=""
+    for var in 'needs\.changes\.result' 'needs\.changes\.outputs\.code'; do
+        var="$(printf '%s\n' "$block" | sed -n "s/^ *\([A-Z_]*\): \${{ $var }}$/\1/p")"
+        want="$want\"\$${var:-?}\" "
+    done
+    case "$run " in "$want"*) ;; *) echo "ci-ok.sh arguments must start with: $want" ;; esac
+    for job in $needs; do
+        [ "$job" = changes ] && continue
+        var="$(printf '%s\n' "$block" | sed -n "s/^ *\([A-Z_]*\): \${{ needs\.$job\.result }}$/\1/p")"
+        case " $run " in
+            *" \"\$${var:-?}\" "*) ;;
+            *) echo "ci-ok does not pass the result of $job to ci-ok.sh" ;;
+        esac
+    done
+}
+
+why="$(wired "$WORKFLOW")"
+[ -z "$why" ] || fail "$why"
+
+# The comparison above must bite: a job nobody listed.
+extra="$(mktemp)" || exit 1
+trap 'rm -f "$extra"' EXIT
+{ cat "$WORKFLOW" && printf '\n  extra:\n    runs-on: ubuntu-latest\n'; } >"$extra" || exit 1
+case "$(wired "$extra")" in
+    *"the other jobs are"*extra*) ;;
+    *) fail "an extra job in the workflow was not reported" ;;
+esac
+
+[ $status -eq 0 ] && echo "ci_ok: OK"
+exit $status
