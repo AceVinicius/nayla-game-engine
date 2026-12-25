@@ -106,14 +106,6 @@ function(forbid_platform_os_sdk target dir)
   _nayla_forbid(${target} "GPU or presentation @import in platform backend (PLAT-INV-3(c), ADR-011)" "${NAYLA_PLATFORM_SDK_IMPORT_RE}" "${dir}" "" 1)
 endfunction()
 
-# No GPU SDK branching (#ifdef VULKAN, ...). Case-sensitive.
-# Usage: forbid_gpu_branching(target dir)
-function(forbid_gpu_branching target dir)
-  foreach(sdk IN ITEMS VULKAN D3D12 METAL)
-    _nayla_forbid(${target} "GPU branching #ifdef ${sdk}" "#ifdef.*${sdk}" "${dir}" "" "")
-  endforeach()
-endfunction()
-
 # No direct allocation calls; engine code goes through EngineAllocator. Case-sensitive.
 # Usage: forbid_direct_allocation(target dir [exempt_basename])
 function(forbid_direct_allocation target dir)

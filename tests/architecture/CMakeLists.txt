@@ -9,6 +9,7 @@ target_compile_definitions(test_core_invariants PRIVATE
   NAYLA_PLATFORM_SRC_DIR="${CMAKE_SOURCE_DIR}/src/platform"
   NAYLA_GPU_SRC_DIR="${CMAKE_SOURCE_DIR}/src/gpu"
   NAYLA_REPO_ROOT="${CMAKE_SOURCE_DIR}"
+  NAYLA_C_SCAN="${CMAKE_CURRENT_SOURCE_DIR}/c_scan.awk"
   NAYLA_FORBIDDEN_INCLUDES="${CMAKE_SOURCE_DIR}/cmake/forbidden-includes.txt"
   NAYLA_FORBIDDEN_GPU_SDK_INCLUDES="${CMAKE_SOURCE_DIR}/cmake/forbidden-gpu-sdk-includes.txt"
   NAYLA_PLATFORM_SDK_INCLUDES="${CMAKE_SOURCE_DIR}/cmake/forbidden-platform-sdk-includes.txt"
@@ -36,3 +37,17 @@ set_target_properties(test_c17_build PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRE
 target_include_directories(test_c17_build PRIVATE ${CMAKE_SOURCE_DIR})
 nayla_target_warnings(test_c17_build PEDANTIC_ERRORS)
 add_test(NAME architecture/c17_build COMMAND test_c17_build)
+
+# PR commands of tools/factory against a stub gh; Unix hosts with bash and jq.
+find_program(NAYLA_BASH bash)
+find_program(NAYLA_JQ jq)
+if(UNIX AND NAYLA_BASH AND NAYLA_JQ)
+  add_test(NAME architecture/factory_pr
+    COMMAND "${NAYLA_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/factory_pr.sh")
+endif()
+
+# The CI gate script and its wiring in ci.yml; Unix hosts with bash.
+if(UNIX AND NAYLA_BASH)
+  add_test(NAME architecture/ci_ok
+    COMMAND "${NAYLA_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/ci_ok.sh")
+endif()

@@ -12,8 +12,8 @@
 #if !defined(NAYLA_CORE_SRC_DIR) || !defined(NAYLA_RENDERER_SRC_DIR) || !defined(NAYLA_REPO_ROOT) || \
     !defined(NAYLA_PLATFORM_SRC_DIR) || !defined(NAYLA_GPU_SRC_DIR) || !defined(NAYLA_FORBIDDEN_INCLUDES) || \
     !defined(NAYLA_FORBIDDEN_GPU_SDK_INCLUDES) || !defined(NAYLA_PLATFORM_SDK_INCLUDES) || \
-    !defined(NAYLA_PLATFORM_SDK_IMPORTS)
-# error "NAYLA_*_DIR / NAYLA_REPO_ROOT / NAYLA_*_INCLUDES / NAYLA_*_IMPORTS must be defined by CMake (tests/architecture/CMakeLists.txt)"
+    !defined(NAYLA_PLATFORM_SDK_IMPORTS) || !defined(NAYLA_C_SCAN)
+# error "NAYLA_*_DIR / NAYLA_REPO_ROOT / NAYLA_*_INCLUDES / NAYLA_*_IMPORTS / NAYLA_C_SCAN must be defined by CMake (tests/architecture/CMakeLists.txt)"
 #endif
 
 #define Q(path) "'" path "'"
@@ -60,6 +60,20 @@
     {"LOG-INV-9: no " name " in core or renderer", \
      "grep -rE '" pat "' " BOTH NOT_IN("/log_console.c:")}
 
+/* Comment, literal and line-continuation aware rows (c_scan.awk). A find or
+ * awk error (e.g. a missing path) counts as a violation. */
+#define SCAN_AWK(mode) "awk -v mode=" mode " -f " Q(NAYLA_C_SCAN)
+#define SCAN(mode, paths) \
+    "out=$(find " paths " -type f \\( -name '*.[chm]' -o -name '*.inc' \\) -exec " \
+    SCAN_AWK(mode) " {} +) || exit 0; test -n \"$out\" && printf '%s\\n' \"$out\""
+/* Proves the scan on samples; each argument of printf is one source line. */
+#define SCAN_HITS(form, mode, lines) \
+    {"guard: scan catches " form, \
+     "test -z \"$(printf '%s\\n' " lines " | " SCAN_AWK(mode) ")\""}
+#define SCAN_IGNORES(form, mode, lines) \
+    {"guard: scan ignores " form, \
+     "out=$(printf '%s\\n' " lines " | " SCAN_AWK(mode) ") || exit 0; test -n \"$out\""}
+
 typedef struct {
     const char *label;
     const char *violation_cmd;
@@ -73,6 +87,14 @@ static const Check checks[] = {
     NO_FORBIDDEN("platform native.h", NATIVE_H),
     NO_FORBIDDEN("gpu api.h", GPU_API_H),
     NO_GPU_SDK("core and renderer", BOTH),
+    /* Every conditional form, not only #ifdef. */
+    SCAN_HITS("#if on a GPU backend", "gpu", "'#if defined(VULKAN)'"),
+    SCAN_HITS("a continued #if", "gpu", "'#if defined(FOO) || \\' 'defined(VULKAN)'"),
+    SCAN_HITS("a continued #ifdef", "gpu", "'#ifdef \\' 'METAL'"),
+    SCAN_HITS("a comment inside a directive", "gpu", "'# /* a' 'b */ elifndef D3D12'"),
+    SCAN_IGNORES("comments and code naming GPU backends", "gpu",
+                 "'// #if VULKAN' '/*' '#ifdef METAL' '*/' '#if FOO /* not Vulkan */' 'int metal;'"),
+    {"no GPU SDK branching (#if on Vulkan, D3D12 or Metal) in core and renderer", SCAN("gpu", BOTH)},
 
     /* PLAT-INV-3(c): the same lists forbid_platform_os_sdk reads at build time,
      * over every OS backend directory whichever backend is selected. A missing
@@ -111,6 +133,19 @@ static const Check checks[] = {
     NO_STREAM("fwrite", "\\bfwrite\\s*\\("),
     NO_STREAM("stdout", "\\bstdout\\b"),
     NO_STREAM("stderr", "\\bstderr\\b"),
+
+    /* Unbounded string writes, banned in all engine code. */
+    SCAN_HITS("a plain banned call", "calls", "'strcpy(d, s);'"),
+    SCAN_HITS("a parenthesized name", "calls", "'(strcat)(d, s);'"),
+    SCAN_HITS("a comment before (", "calls", "'sprintf /* copy */ (d, s);'"),
+    SCAN_HITS("a newline before (", "calls", "'gets' '(d);'"),
+    SCAN_HITS("a spliced name", "calls", "'str\\' 'cpy(d, s);'"),
+    SCAN_HITS("a call after literals and comments", "calls",
+              "'int n = 1'\\''000; f(\"//\"); strcpy(d, s);'"),
+    SCAN_IGNORES("comments, strings and longer names", "calls",
+                 "'// strcpy(d, s)' '/* gets' '(x) */' 'f(\"sprintf(\");' 'fgets(b, n, f); snprintf(b, n, f);'"),
+    {"security: no strcpy, strcat, sprintf or gets in src/ or main.c",
+     SCAN("calls", Q(NAYLA_REPO_ROOT "/src") " " Q(NAYLA_REPO_ROOT "/main.c"))},
 
     {"RESULT-INV-4: public headers return EngineResult, not bare int32_t",
      "grep -E '^int32_t [a-z_]*_(init|shutdown|create|destroy)' '" NAYLA_CORE_SRC_DIR "/engine.h' '"

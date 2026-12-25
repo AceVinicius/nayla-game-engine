@@ -1,0 +1,30 @@
+# clang-tidy configuration, run by tools/ci/clang-tidy.sh over the engine sources.
+# Disabled on purpose:
+#  - DeprecatedOrUnsafeBufferHandling flags every memset/memcpy/fprintf in favour
+#    of the optional C11 Annex K functions, which glibc and macOS do not provide.
+#    The truly unbounded calls are banned by tests/architecture (strcpy, ...).
+#  - The localizability checks want NSLocalizedString; the engine has no
+#    localization.
+#  - The va_list checker (valist.* up to clang 21, security.VAList from 22) does
+#    not know the C23 va_start builtin and reports a correct vsnprintf call:
+#    https://github.com/llvm/llvm-project/pull/192024
+# The bugprone checks are those about C memory, size and allocation misuse, plus
+# infinite loops and unparenthesized macros.
+Checks: >
+  -*,
+  clang-analyzer-*,
+  -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
+  -clang-analyzer-optin.osx.cocoa.localizability.*,
+  -clang-analyzer-valist.*,
+  -clang-analyzer-security.VAList,
+  bugprone-implicit-widening-of-multiplication-result,
+  bugprone-infinite-loop,
+  bugprone-macro-parentheses,
+  bugprone-misplaced-pointer-arithmetic-in-alloc,
+  bugprone-not-null-terminated-result,
+  bugprone-sizeof-expression,
+  bugprone-suspicious-memory-comparison,
+  bugprone-suspicious-memset-usage,
+  bugprone-suspicious-realloc-usage
+WarningsAsErrors: '*'
+HeaderFilterRegex: '/src/'

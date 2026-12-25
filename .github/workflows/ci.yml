@@ -2,18 +2,23 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main]
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  CMAKE_VERSION: "4.5.1"
+  NINJA_VERSION: "1.13.2"
+
 jobs:
-  # Docs-only PRs (docs/, *.md) skip the build steps. The jobs still run, so every
-  # required matrix check reports success. Any doubt (push, diff error) builds.
+  # PRs changing only docs/, .claude/ or *.md skip the build jobs, unless a
+  # file is under src/, tests/ or cmake/ or is a *.c or *.h (same set as
+  # `tools/factory check`). Any doubt (diff error) builds. `ci-ok` reports the
+  # result of the workflow either way.
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       code: ${{ steps.scope.outputs.code }}
     steps:
@@ -22,41 +27,40 @@ jobs:
           fetch-depth: 0
       - id: scope
         env:
-          EVENT: ${{ github.event_name }}
           BASE: ${{ github.base_ref }}
         run: |
           code=true
-          if [ "$EVENT" = "pull_request" ] && files="$(git diff --name-only --no-renames "origin/$BASE...HEAD")" \
-             && [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE '^docs/|\.md$'; then
+          if files="$(git diff --name-only --no-renames "origin/$BASE...HEAD")" \
+             && [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qE '^(src|tests|cmake)/|\.[ch]$' \
+             && ! printf '%s\n' "$files" | grep -qvE '^(docs|\.claude)/|\.md$'; then
             code=false
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
-  build-test:
+  # One job per build type, not a matrix: a matrix has one result for all its
+  # entries, and `ci-ok` needs one per build. The steps are shared by YAML anchor.
+  ubuntu-debug:
     needs: changes
-    name: ${{ matrix.os }} / ${{ matrix.build_type }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-        build_type: [Debug, Release]
-    steps:
+    if: needs.changes.outputs.code == 'true'
+    name: ubuntu-latest / Debug
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BUILD_TYPE: Debug
+    steps: &ubuntu_steps
       - uses: actions/checkout@v7
 
       # The project requires a recent CMake (see CMakeLists.txt).
       - name: Install CMake and Ninja
-        if: needs.changes.outputs.code == 'true'
         run: |
           python3 -m venv "$RUNNER_TEMP/tools"
-          "$RUNNER_TEMP/tools/bin/pip" install --upgrade cmake ninja
+          "$RUNNER_TEMP/tools/bin/pip" install "cmake==$CMAKE_VERSION" "ninja==$NINJA_VERSION"
           echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
 
       # Linux backend build dependencies (ADR-012 follow-up 2): pkg-config finds
       # x11, wayland-client and libdecor-0; wayland-scanner (libwayland-bin) and
-      # wayland-protocols supply the protocol glue. macOS needs none of these.
+      # wayland-protocols supply the protocol glue.
       - name: Install Linux backend dependencies
-        if: needs.changes.outputs.code == 'true' && startsWith(matrix.os, 'ubuntu')
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libx11-dev libwayland-dev libwayland-bin wayland-protocols libdecor-0-dev xvfb x11-utils
@@ -65,50 +69,56 @@ jobs:
       # one, so Xvfb runs and no job declares a headless host. Tests start only
       # after the X display answers.
       - name: Start Xvfb
-        if: needs.changes.outputs.code == 'true' && startsWith(matrix.os, 'ubuntu')
         run: tools/ci/start-display.sh
 
       # Warnings are errors: the project's bar is zero warnings.
       - name: Configure
-        if: needs.changes.outputs.code == 'true'
         run: >
           cmake -S . -B build -G Ninja
-          -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+          -DCMAKE_BUILD_TYPE="$BUILD_TYPE"
           -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
 
       - name: Build
-        if: needs.changes.outputs.code == 'true'
         run: cmake --build build
 
       # Includes the architecture tests (no OS/GPU includes, no globals, ...).
       # No job declares a headless host (PLATFORM-101): contract/platform_window
-      # must run, so a missing window session fails it. Ubuntu runs it against
-      # Xvfb with automatic selection. The -V line prints the test's output.
+      # must run, so a missing window session fails it. It runs against Xvfb with
+      # automatic selection. The -V line prints the test's output.
       - name: Test
-        if: needs.changes.outputs.code == 'true'
         run: |
           ctest --test-dir build -R contract/platform_window -V
           ctest --test-dir build --output-on-failure
+
+  ubuntu-release:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    name: ubuntu-latest / Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BUILD_TYPE: Release
+    steps: *ubuntu_steps
 
   # Catches what warnings cannot: out-of-bounds, misaligned access, signed
   # overflow, leaks (the allocator does pointer/alignment arithmetic).
   sanitizers:
     name: sanitizers (ubuntu)
     needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
       - name: Install CMake and Ninja
-        if: needs.changes.outputs.code == 'true'
         run: |
           python3 -m venv "$RUNNER_TEMP/tools"
-          "$RUNNER_TEMP/tools/bin/pip" install --upgrade cmake ninja
+          "$RUNNER_TEMP/tools/bin/pip" install "cmake==$CMAKE_VERSION" "ninja==$NINJA_VERSION"
           echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
 
-      # Linux backend build dependencies (ADR-012 follow-up 2); see build-test.
+      # Linux backend build dependencies (ADR-012 follow-up 2); see ubuntu-debug.
       - name: Install Linux backend dependencies
-        if: needs.changes.outputs.code == 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libx11-dev libwayland-dev libwayland-bin wayland-protocols libdecor-0-dev xvfb x11-utils
@@ -117,26 +127,77 @@ jobs:
       # one, so Xvfb runs and no job declares a headless host. Tests start only
       # after the X display answers.
       - name: Start Xvfb
-        if: needs.changes.outputs.code == 'true'
         run: tools/ci/start-display.sh
 
       - name: Configure
-        if: needs.changes.outputs.code == 'true'
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
           -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
           -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
 
       - name: Build
-        if: needs.changes.outputs.code == 'true'
         run: cmake --build build
 
       # x11 forced (ADR-012 Decision 5): the window suite runs on the X11 path under
       # Xvfb, and a forced system whose server is down is a FAIL (PLATFORM-101).
       - name: Test
-        if: needs.changes.outputs.code == 'true'
         env:
           NAYLA_LINUX_WINDOW_SYSTEM: x11
         run: |
           ctest --test-dir build -R contract/platform_window -V
           ctest --test-dir build --output-on-failure
+          # Back-to-back connections to one display must keep working (#82).
+          ctest --test-dir build -R contract/platform_window --repeat until-fail:50 --output-on-failure
+
+      # Static analysis of the engine sources, Linux backend included. It shares
+      # this job because it needs a finished build (the generated Wayland headers).
+      # clang-tidy ships with the runner image; checks are listed in .clang-tidy.
+      - name: clang-tidy
+        run: tools/ci/clang-tidy.sh build
+
+  # One runner for the three builds, through tools/factory so the flags (C and
+  # OBJC) cannot drift from the local gate. The shell stops at the first failure.
+  # No headless declaration (PLATFORM-101).
+  macos:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install CMake and Ninja
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install "cmake==$CMAKE_VERSION" "ninja==$NINJA_VERSION"
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+
+      - name: Build and test (Debug, Release, sanitize)
+        run: |
+          for type in debug release sanitize; do
+            tools/factory build "$type"
+            ctest --test-dir "cmake-build-$type" -R contract/platform_window -V
+            tools/factory test all "$type"
+          done
+
+  # The one check to require: every other job must be listed in `needs` and
+  # passed to the script (architecture/ci_ok). `always()`, because a skipped job
+  # would pass as a required check.
+  ci-ok:
+    needs: [changes, ubuntu-debug, ubuntu-release, sanitizers, macos]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Verdict
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          UBUNTU_DEBUG: ${{ needs.ubuntu-debug.result }}
+          UBUNTU_RELEASE: ${{ needs.ubuntu-release.result }}
+          SANITIZERS: ${{ needs.sanitizers.result }}
+          MACOS: ${{ needs.macos.result }}
+        run: tools/ci/ci-ok.sh "$CHANGES" "$CODE" "$UBUNTU_DEBUG" "$UBUNTU_RELEASE" "$SANITIZERS" "$MACOS"

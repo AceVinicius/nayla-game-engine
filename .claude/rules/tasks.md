@@ -11,8 +11,9 @@ A task is a GitHub issue created from the `Task` template. It defines:
 - dependencies (also as GitHub "blocked by" links);
 - objective;
 - requirements;
-- acceptance criteria;
-- tests;
+- acceptance criteria, each with its proof (this is the test plan);
+- trust boundary: the untrusted input the task handles (files, OS or display-server data, environment), or "none";
+- lane;
 - non-goals;
 - review requirement.
 
@@ -26,4 +27,22 @@ Prefer:
 
 Size a task so one agent finishes it in about 100k tokens (CLAUDE.md § Effort & Tokens). Bigger means split it.
 
-Do not duplicate specification text inside tasks. See CLAUDE.md for escalation rules.
+Do not duplicate specification text inside tasks. See CLAUDE.md § Decision Ladder.
+
+## Ready for an agent
+
+A task that leaves choices open costs a round trip. Before creating it, settle or name each open choice: "agent decides", or the rule or ADR that decides it.
+
+Each acceptance criterion names its proof: a test name, a command, or an injection that must fail. "Meets ADR-012 follow-up 4" is not checkable; list what it requires. A task with a trust boundary has at least one criterion for malformed input.
+
+An older issue without proofs is not sent back: the implementer derives them (`rules/delivery.md` § Report).
+
+## Lanes
+
+**Small** needs all of: about 50 changed lines or fewer outside tests; no change to a public header, spec, ADR, CI, build gate or `tools/`; trust boundary "none"; no open design question. No planner or specialist, and the reviewer runs on Sonnet.
+
+**Standard** is everything else. When in doubt, standard. If the diff outgrows the small lane, it is reviewed as standard.
+
+## Goals
+
+A `GOAL:` issue holds an outcome, non-goals and acceptance criteria; its tasks say `Parent: #<goal>`. It is never dispatched as a task.
