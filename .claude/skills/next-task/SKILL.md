@@ -2,17 +2,17 @@
 name: next-task
 description: Run GitHub issues end to end. Picks ready issues, dispatches agents, reviews, opens PRs and gets CI green. Stops at the owner's merge.
 disable-model-invocation: true
-argument-hint: "[issue numbers | count]"
+argument-hint: "[issue numbers | --count N]"
 ---
 
 # Next Task
 
-Arguments: `$ARGUMENTS`. Issue numbers: do those. A count: do that many. Nothing: do one.
+Arguments: `$ARGUMENTS`. Bare numbers are issue numbers: do those. `--count N`: pick and do N. Nothing: do one.
 
 You are the orchestrator (CLAUDE.md § Orchestrator): dispatch and decide; do not edit code, build or test here. Running this skill is the owner's go-ahead to push `task/*` branches, open PRs and reply to review comments for these issues. It is not a go-ahead to merge.
 
 ## 1. Pick
-- Resume first: `gh pr list`. An open PR of ours with failing checks or unresolved comments comes before new work (step 5). Its agents are gone in a new session, so replace the implementer (below).
+- Resume first: `gh pr list`. An open PR of ours with failing checks or unresolved comments comes before new work: note its number and head branch, and go to step 5 without creating a PR. Its agents are gone in a new session, so replace the implementer (below).
 - `gh issue list` for candidates, then `tools/factory issue <n>` for the chosen ones only. Ready means open, every issue under "Dependencies" closed, and no open PR for it.
 - Order: what unblocks the most issues, then the lowest number.
 - No agent named, unclear acceptance criteria or too big for ~100k tokens → `task-planner` first. A design question → `architect` or `gpu-architect` first.
@@ -37,7 +37,7 @@ Spawn the agent the issue names. The brief is the issue number, the branch name 
 - Rounds 1–2: same implementer. Round 3: replace the implementer with a fresh agent of the same type and `model: opus`. Still failing: park it as `BLOCKED`.
 
 ## 5. PR
-- `git push -u origin <branch>`; `gh pr create` from the template with `Closes #<n>`, copying any `Ruling:` lines into the body.
+- `git push -u origin <branch>`. If the branch has no open PR: `gh pr create --head <branch>` (the main checkout is on another branch) from the template with `Closes #<n>`, copying any `Ruling:` lines into the body.
 - `tools/factory pr-wait <pr>` with `run_in_background: true`. Start the next independent task while it runs.
 - CI failure or review comments (`tools/factory pr-comments <pr>`): send the implementer the real defects in one batch; reply to the others with a one-line reason. After the fix: the reviewer checks the new commits, push, and rerun `pr-wait`. This counts toward the round cap in step 4.
 
