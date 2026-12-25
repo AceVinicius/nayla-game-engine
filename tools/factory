@@ -311,9 +311,23 @@ list_threads() {
 # Waits for every CI check on a PR, requests a Copilot review if the PR has none
 # (on any head) and none is pending. Prints only what needs attention: the
 # verdict, failing checks and log lines, the review's headings, the threads.
+# A head that moved to a known commit (a push GitHub listed late) restarts the
+# wait once; only the final run is printed.
 cmd_pr_wait() {
     local pr="${1:-}"; is_number "$pr" || die "usage: factory pr-wait <pr-number>"
-    local head n i
+    local out rc run
+    for run in 1 2; do
+        out="$(pr_wait_run "$pr")"; rc=$?
+        [ $rc -eq 75 ] || break
+    done
+    [ -z "$out" ] || printf '%s\n' "$out"
+    [ $rc -ne 75 ] || rc=10
+    return $rc
+}
+
+# One wait on the current head of PR $1. Returns 75 if it moved to another.
+pr_wait_run() {
+    local pr="$1" head n i
     head="$(gh_q pr view "$pr" --repo "$REPO" --json headRefOid -q .headRefOid)"
     [ -n "$head" ] || die "PR $pr not found (or gh is not authenticated)"
     for i in $(seq 1 60); do
@@ -407,7 +421,8 @@ cmd_pr_wait() {
     local now; now="$(gh_q pr view "$pr" --repo "$REPO" --json headRefOid -q .headRefOid)"
     if [ "$now" != "$head" ]; then
         echo "head changed during the wait (${head:0:7} -> ${now:0:7}, or unknown): rerun pr-wait"
-        [ $rc -eq 0 ] && rc=10
+        [ -z "$now" ] && return 10
+        return 75
     fi
     return $rc
 }

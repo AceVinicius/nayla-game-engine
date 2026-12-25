@@ -9,8 +9,8 @@ trap 'rm -rf "$WORK"' EXIT
 mkdir "$WORK/bin" || exit 1
 
 # The stub answers a call from $FIX/<name>.json through the -q filter, logs the
-# call on one line, and fails a call it has no fixture for. <name>.stale.json
-# is served once instead of <name>.json. <name>.fail, if
+# call on one line, and fails a call it has no fixture for. <name>.stale*.json
+# are served once each, in name order, before <name>.json. <name>.fail, if
 # present, makes that call fail; <name>.fail-once only the first time.
 cat >"$WORK/bin/gh" <<'STUB'
 #!/bin/bash
@@ -35,12 +35,15 @@ case "$args" in
     "pr view "*mergeStateStatus*) name=merge ;;
     "pr checks "*) name=checks ;;
     "pr edit "*) name=edit ;;
+    "run list "*) name=run ;;
     *) echo "stub gh: unexpected call" >&2; exit 1 ;;
 esac
 [ -e "$FIX/$name.fail" ] && exit 1
 [ -e "$FIX/$name.fail-once" ] && { rm "$FIX/$name.fail-once"; exit 1; }
 file="$FIX/$name.json"
-[ -e "$FIX/$name.stale.json" ] && { mv "$FIX/$name.stale.json" "$FIX/served"; file="$FIX/served"; }
+for stale in "$FIX/$name".stale*.json; do
+    [ -e "$stale" ] && { mv "$stale" "$FIX/served"; file="$FIX/served"; break; }
+done
 [ -f "$file" ] || { echo "stub gh: no fixture $name" >&2; exit 1; }
 if [ -n "$q" ]; then jq -r "$q" "$file"; else cat "$file"; fi
 STUB
@@ -249,6 +252,37 @@ wait_verdict_latest() {
     review "$BOT[bot]" "$HEAD_SHA" "prose"
     run pr-wait 5
     out_has "copilot: reviewed" && out_has prose 0
+}
+# head_answers <n> <sha>: the n-th head query answers <sha> ("" is unknown).
+head_answers() { { [ -z "$2" ] || echo "{\"headRefOid\":\"$2\"}"; } >"$FIX/head.stale$1.json"; }
+# A head read right after a push is stale: one rerun, only its output printed.
+wait_head_restart() {
+    head_answers 1 "$OLD_SHA"
+    answered
+    run pr-wait 5
+    rc_is 0 && logged 4 headRefOid \
+        && { [ "$OUT" = $'PR 5 @ 1111111: checks PASS\ncopilot: ### Looks fine\nunanswered: 0' ] || fail "not the final run only"; }
+}
+# A stale head with failed checks is restarted too.
+wait_head_restart_failed() {
+    head_answers 1 "$OLD_SHA"
+    printf 'build\tfail\t1m\turl\n' >"$FIX/checks.stale1.json"
+    echo '[]' >"$FIX/run.json"
+    answered
+    run pr-wait 5
+    rc_is 0 && out_has FAIL 0
+}
+wait_head_moves_again() {
+    head_answers 1 "$OLD_SHA"; head_answers 2 "$HEAD_SHA"; head_answers 3 "$OLD_SHA"
+    answered
+    run pr-wait 5
+    rc_is 10 && logged 4 headRefOid && out_has "head changed" 1
+}
+wait_head_unknown() {
+    head_answers 1 "$HEAD_SHA"; head_answers 2 ""
+    answered
+    run pr-wait 5
+    rc_is 10 && logged 2 headRefOid
 }
 comments_compact() {
     threads false "$(thread T1 false false "$(comment 10 "$BOT" $'one\r\n\r\ntwo')")" \
