@@ -11,7 +11,7 @@ How every implementation, test, build, spec and architecture agent works and rep
 ## Verify
 - New behavior or a bug fix starts with the test: write it from the acceptance criterion, see it fail for the right reason, then write the code. That failure is the test's proof; no extra injection is needed.
 - Before reporting, self-check every class in `rules/defects.md` that applies to your change. It lists what review keeps finding.
-- `tools/factory check`: Debug and Release, warnings as errors, full ctest. Zero warnings is the bar.
+- `tools/factory check`: every build of the gate, warnings as errors, full ctest. Zero warnings is the bar.
 - Every other new or changed check is proven: inject a real violation, see it fail, restore. Use `tools/factory prove`; it backs up, rebuilds cleanly and confirms the restore.
 - Report what you could not verify (another OS, MSVC, GCC, no display) explicitly. Never claim it passed.
 
@@ -27,7 +27,7 @@ How every implementation, test, build, spec and architecture agent works and rep
    - `BLOCKED`: cannot be done as written; the evidence, and what would unblock it.
 1. Branch and commit hash.
 2. Files changed, one line each.
-3. Acceptance: one line per criterion, `criterion → test or command → result`. If the issue names no proofs, derive the criteria from the rules it cites. Then Debug and Release counts, warnings.
+3. Acceptance: one line per criterion, `criterion → test or command → result`. If the issue names no proofs, derive the criteria from the rules it cites. Then the test counts of each build `check` ran, and warnings.
 4. Proofs: each test-first failure or injection, with the failure line it produced.
 5. Not verified, and why.
 6. Rulings and deviations from the brief.

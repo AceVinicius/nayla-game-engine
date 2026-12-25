@@ -201,6 +201,15 @@ cmd_prove() {
 # Exit status is gh's: grep -v finding nothing to print is not a failure.
 gh_q() { gh "$@" 2>/dev/null | { grep -vE '^(hint: if you need to wait|    gh event listen|  - (It prints the first event|Add `--timeout`|Events carry no details|It misses changes|See `gh event listen|Event subscriptions are in preview))' || true; }; }
 
+# Trust: the repository is public. Only the owner (from REPO) is trusted for
+# issues, review comments and reviews; Copilot, by exact login, for review
+# comments and reviews. Text by anyone else is never printed, only counted.
+# These are jq definitions to prefix to a -q filter; a null login is untrusted.
+OWNER="${REPO%/*}"
+JQ_TRUST='def copilot: . == "Copilot" or . == "copilot-pull-request-reviewer"
+    or . == "copilot-pull-request-reviewer[bot]";
+def trusted: . == "'"$OWNER"'" or copilot; '
+
 # Waits for every CI check on a PR, requests a Copilot review if none exists,
 # then prints the check summary, failing log lines and review comments.
 cmd_pr_wait() {
@@ -216,7 +225,7 @@ cmd_pr_wait() {
     # Prints a count, or nothing if the API call failed.
     copilot_reviews() {
         gh_q api --paginate "repos/$REPO/pulls/$pr/reviews" \
-            -q "[.[]|select((.user.login|test(\"copilot\")) and .commit_id == \"$head\")]|length" \
+            -q "$JQ_TRUST[.[]|select((.user.login|copilot) and .commit_id == \"$head\")]|length" \
             | awk '{s += $1} END {if (NR) print s}'
     }
     [ "$(copilot_reviews)" = 0 ] && \
@@ -252,10 +261,19 @@ cmd_pr_wait() {
             [ $rc -eq 0 ] && rc=9 ;;
         *)
             gh_q api --paginate "repos/$REPO/pulls/$pr/reviews" \
-                -q ".[]|select((.user.login|test(\"copilot\")) and .commit_id == \"$head\")|\"copilot: \" + (.body|split(\"\n\")|map(select(test(\"^### \")))|join(\" \"))" ;;
+                -q "$JQ_TRUST.[]|select((.user.login|copilot) and .commit_id == \"$head\")|\"copilot: \" + (.body|split(\"\n\")|map(select(test(\"^### \")))|join(\" \"))" ;;
     esac
     gh_q api --paginate "repos/$REPO/pulls/$pr/comments" \
-        -q ".[]|select(.in_reply_to_id==null and .commit_id == \"$head\")|\"  [\" + .path + \":\" + ((.line // .original_line)|tostring) + \"] (id \" + (.id|tostring) + \") \" + .body"
+        -q "$JQ_TRUST.[]|select(.in_reply_to_id==null and .commit_id == \"$head\" and (.user.login|trusted))|\"  [\" + .path + \":\" + ((.line // .original_line)|tostring) + \"] (id \" + (.id|tostring) + \") \" + .body"
+    # Reviews and thread-opening comments of this head by anyone else: a count.
+    local skipped
+    skipped="$({
+        gh_q api --paginate "repos/$REPO/pulls/$pr/reviews" \
+            -q "$JQ_TRUST[.[]|select(.commit_id == \"$head\" and (.user.login|trusted|not))]|length"
+        gh_q api --paginate "repos/$REPO/pulls/$pr/comments" \
+            -q "$JQ_TRUST[.[]|select(.in_reply_to_id==null and .commit_id == \"$head\" and (.user.login|trusted|not))]|length"
+    } | awk '{s += $1} END {print s + 0}')"
+    [ "$skipped" -eq 0 ] || echo "skipped $skipped review(s)/comment(s) by untrusted authors"
     gh_q pr view "$pr" --repo "$REPO" --json mergeStateStatus -q '"merge state: " + .mergeStateStatus'
     # gh pr checks follows the live head; the reviews above are pinned to $head.
     # A push during the wait would mix the two, so success needs the same head.
@@ -267,18 +285,25 @@ cmd_pr_wait() {
     return $rc
 }
 
-# Issue title, state and body only: no comments, no gh hints.
+# Issue title, state and body only: no comments, no gh hints. An issue by
+# anyone but the owner is refused, title included.
 cmd_issue() {
     [ -n "${1:-}" ] || die "usage: factory issue <number>"
     local out
-    out="$(gh_q issue view "$1" --repo "$REPO" --json number,title,state,body \
-        -q '"#" + (.number|tostring) + " " + .title + " [" + .state + "]\n\n" + .body')"
+    out="$(gh_q issue view "$1" --repo "$REPO" --json number,title,state,body,author \
+        -q 'if .author.login == "'"$OWNER"'"
+            then "#" + (.number|tostring) + " " + .title + " [" + .state + "]\n\n" + .body
+            else "untrusted " + (.author.login // "unknown") end')"
     [ -n "$out" ] || die "issue $1 not found (or gh is not authenticated)"
+    case "$out" in
+        "untrusted "*) die "issue $1 refused: author ${out#untrusted } is not the repository owner" ;;
+    esac
     printf '%s\n' "$out"
 }
 
 # Unresolved, non-outdated review threads on a PR: path:line, author, first
 # comment. Resolved and outdated threads are noise for whoever fixes them.
+# A thread opened by an untrusted author is only counted.
 cmd_pr_comments() {
     [ -n "${1:-}" ] || die "usage: factory pr-comments <pr-number>"
     local out
@@ -289,11 +314,15 @@ cmd_pr_comments() {
             reviewThreads(first: 100) { pageInfo { hasNextPage } nodes {
               isResolved isOutdated path line originalLine
               comments(first: 1) { nodes { databaseId author { login } body } } } } } } }' \
-        -q '.data.repository.pullRequest.reviewThreads as $t
-            | ($t.nodes[] | select((.isResolved or .isOutdated) | not)
+        -q "$JQ_TRUST"'.data.repository.pullRequest.reviewThreads as $t
+            | [$t.nodes[] | select((.isResolved or .isOutdated) | not)] as $open
+            | ([$open[] | select(.comments.nodes[0].author.login | trusted | not)] | length) as $skipped
+            | ($open[]
+               | select(.comments.nodes[0].author.login | trusted)
                | .comments.nodes[0] as $c
                | "[" + .path + ":" + ((.line // .originalLine // "file")|tostring) + "] (id "
                  + ($c.databaseId|tostring) + ", " + $c.author.login + ") " + $c.body),
+              (if $skipped > 0 then "skipped " + ($skipped|tostring) + " thread(s) by untrusted authors" else empty end),
               (if $t.pageInfo.hasNextPage then "WARNING: more than 100 threads; only the first 100 were checked" else empty end)')" \
         || die "PR $1 not found (or gh is not authenticated)"
     [ -n "$out" ] && printf '%s\n' "$out" || echo "PR $1: no unresolved review threads"

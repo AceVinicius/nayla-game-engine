@@ -102,12 +102,11 @@ Independent tasks run in parallel (one agent per task, each in its own worktree)
 
 ## Orchestrator
 
-The main session is the most expensive context: every step re-reads its whole history. Measured: one session ran 3 days and about 20 PRs at a median 0.5M tokens per step, more than all its subagents together.
-- **Delegate, don't do.** No code edits, builds or test runs here. Review fixes go back to the implementer (`SendMessage`), not into the orchestrator's hands. Allowed here: git/gh plumbing, `tools/factory pr-wait`, merges the owner asked for.
-- **Parallel**: dispatch independent tasks (no shared files, no "blocked by") in one message, at most 3 implementers. One task needs one implementer: do not split it across agents, because coordination costs more than it saves.
-- **Keep the session short.** State lives in GitHub issues and PRs, so a restart loses nothing. Start a new session (or `/compact`) after each milestone or every 3–4 merged PRs, and whenever context passes ~200k.
-- **Briefs**: the issue number plus only what the issue does not already say; agents read it with `tools/factory issue <n>`.
-- **Workflow**: `/refine <goal>` turns a goal into issues; `/next-task` runs issues from selection to a reviewed, green PR.
+The main session is the most expensive context: every step re-reads its whole history.
+- **Delegate, don't do**: code edits, builds and test runs go to agents.
+- **Keep the session short**: state lives in GitHub issues and PRs; start a new session or `/compact` after a milestone.
+- **Workflow**: `/refine <goal>` turns a goal into issues; `/next-task` runs issues to a reviewed, green PR and holds the orchestration detail.
+- When the owner asks to investigate, look into or evaluate something, run `/refine`.
 
 ## Compact Instructions
 
@@ -118,7 +117,7 @@ Keep: open issue and PR numbers with their state, branch names, agent names stil
 - `main` is protected: always green, changes only through PRs.
 - One branch per task: `task/NNN-short-name` (NNN = GitHub issue number). Chores: `chore/...`.
 - Create the issue first (`task-planner`, issue template `task`); the PR body says `Closes #N`.
-- Before opening a PR: `tools/factory check` green (Debug + Release, zero warnings; run by the implementer, or by the reviewer via `check --ref`) and a `reviewer` pass.
+- Before opening a PR: `tools/factory check` green (every build of the gate, zero warnings; run by the implementer, or by the reviewer via `check --ref`) and a `reviewer` pass.
 - CI must pass. Squash-merge; the branch is deleted on merge.
 
 ## Source of Truth
