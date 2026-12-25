@@ -252,7 +252,7 @@ def owner: . == "'"$OWNER"'";
 def trusted: owner or copilot; '
 
 # A PR number or comment id from the caller; `gh -F` would read a file for "@...".
-is_number() { [[ "$1" =~ ^[0-9]+$ ]]; }
+is_number() { [[ "$1" =~ ^[1-9][0-9]*$ ]]; }
 
 # Review threads of PR $1 through the jq filter $2, where $t is the connection.
 # A thread is answered when the owner commented in it, whatever the thread's
@@ -290,8 +290,8 @@ list_threads() {
         | ([$all[] | select((.isResolved or (.login | trusted)) | not)] | length) as $skipped
         | "\($new | length) \($t.pageInfo.hasNextPage == false) \([$new[] | select(cut)] | length)",
           (($new + $mine)[]
-           | "[\(.path):\(.line // .originalLine // "file")] (id \(.comments.nodes[0].databaseId), \(.login)) \(.comments.nodes[0].body)"
-           | gsub("\r\n?|\n"; "\n    ")),
+           | "[\(.path):\(.line // .originalLine // "file")] \(if .login | owner then "owner " else "" end)id \(.comments.nodes[0].databaseId): \(.comments.nodes[0].body)"
+           | gsub("[\r\n]+"; "\n    ")),
           (if $skipped > 0 then "skipped \($skipped) thread(s) by untrusted authors" else empty end)')" \
         || { echo "unanswered: unknown (gh failed)"; return 12; }
     read -r n complete cut <<<"${out%%$'\n'*}"
@@ -309,8 +309,8 @@ list_threads() {
 }
 
 # Waits for every CI check on a PR, requests a Copilot review if the PR has none
-# (on any head) and none is pending, then prints the check summary, failing log
-# lines, the review and the threads to answer.
+# (on any head) and none is pending. Prints only what needs attention: the
+# verdict, failing checks and log lines, whether a review arrived, the threads.
 cmd_pr_wait() {
     local pr="${1:-}"; is_number "$pr" || die "usage: factory pr-wait <pr-number>"
     local head n i
@@ -359,7 +359,7 @@ cmd_pr_wait() {
     [ $rc -eq 0 ] && verdict=PASS
     [ $rc -eq 1 ] && verdict=FAIL
     echo "PR $pr @ ${head:0:7}: checks $verdict"
-    gh_q pr checks "$pr" --repo "$REPO" | awk -F'\t' '$2 != "pass" {print "  " $1 ": " $2}'
+    gh_q pr checks "$pr" --repo "$REPO" | awk -F'\t' '$2 != "pass" && $2 != "skipping" {print "  " $1 ": " $2}'
     if [ $rc -eq 1 ]; then
         local run; run="$(gh_q run list --repo "$REPO" --commit "$head" --workflow CI --limit 1 --json databaseId -q '.[0].databaseId')"
         [ -n "$run" ] && gh_q run view "$run" --repo "$REPO" --log-failed | grep -E 'error|Error|FAILED|✗' | sed 's/^.*Z //' | head -20
@@ -373,9 +373,7 @@ cmd_pr_wait() {
         ''|*[!0-9]*|0)
             echo "copilot: no review received (timed out or API error)"
             [ $rc -eq 0 ] && rc=9 ;;
-        *)
-            gh_q api --paginate "repos/$REPO/pulls/$pr/reviews" \
-                -q "$JQ_TRUST.[]|select(.user.login|copilot)|\"copilot: \" + (.body|split(\"\n\")|map(select(test(\"^### \")))|join(\" \"))" ;;
+        *) echo "copilot: reviewed" ;;
     esac
     local threads=0
     list_threads "$pr" || threads=$?
@@ -391,7 +389,7 @@ cmd_pr_wait() {
     else
         echo "skipped count unknown (gh failed)"
     fi
-    gh_q pr view "$pr" --repo "$REPO" --json mergeStateStatus -q '"merge state: " + .mergeStateStatus'
+    gh_q pr view "$pr" --repo "$REPO" --json mergeStateStatus -q 'select(.mergeStateStatus != "CLEAN") | "merge state: " + .mergeStateStatus'
     # gh pr checks follows the live head; the verdict above names $head.
     # A push during the wait would mix the two, so success needs the same head.
     local now; now="$(gh_q pr view "$pr" --repo "$REPO" --json headRefOid -q .headRefOid)"
@@ -427,46 +425,73 @@ cmd_pr_comments() {
     return $rc
 }
 
-# One reply on a Copilot thread, then resolve it. A thread the owner already
-# replied to is only resolved, so a retry after a partial failure posts nothing.
+# One reply on each Copilot thread named, then resolve it. Every answer is
+# checked before the first write. A thread the owner already replied to is only
+# resolved, so a retry after a partial failure posts nothing twice.
 cmd_pr_answer() {
-    local usage='usage: factory pr-answer <pr> <comment-id> fixed <sha> | declined "<reason>"'
-    [ $# -eq 4 ] && is_number "$1" && is_number "$2" || die "pr-answer: $usage"
-    local pr="$1" id="$2" text commits sha
-    case "$3" in
-        fixed)
-            [[ "$4" =~ ^[0-9a-f]{7,40}$ ]] || die "pr-answer: <sha> must be 7 to 40 hex digits"
-            commits="$(gh_q api --paginate "repos/$REPO/pulls/$pr/commits" -q '.[].sha')" \
-                || die "pr-answer: cannot list the commits of PR $pr"
-            sha="$(grep "^$4" <<<"$commits")"
-            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "pr-answer: $4 is not one commit of PR $pr"
-            text="Fixed in $sha." ;;
-        declined)
-            [[ "$4" =~ [^[:space:]] && "$4" != *[$'\n\r']* ]] || die "pr-answer: the reason must be one non-empty line"
-            text="Declined: $4" ;;
-        *) die "pr-answer: $usage" ;;
-    esac
-    local found thread answered
-    found="$(threads_q "$pr" "first(\$t.nodes[] | .comments.nodes[0] as \$c
-            | select(\$c.databaseId == $id and (\$c.author.login | copilot))) // null
-            | if . == null then \"none\" else \"\(.id) \(if cut then \"unknown\" else answered end)\" end")" \
+    local usage='pr-answer: usage: factory pr-answer <pr> (<comment-id> fixed <sha> | <comment-id> declined "<reason>")...'
+    is_number "${1:-}" && [ $# -ge 4 ] && [ $((($# - 1) % 3)) -eq 0 ] || die "$usage"
+    local pr="$1"; shift
+    local ids=() shas=() texts=() seen=" " i
+    while [ $# -gt 0 ]; do
+        is_number "$1" && [[ "$seen" != *" $1 "* ]] || die "pr-answer: bad or repeated comment id: $1"
+        case "$2" in
+            fixed)
+                [[ "$3" =~ ^[0-9a-f]{7,40}$ ]] || die "pr-answer: <sha> must be 7 to 40 hex digits"
+                shas+=("$3"); texts+=("") ;;
+            declined)
+                [[ "$3" =~ [^[:space:]] && "$3" != *[$'\n\r']* ]] || die "pr-answer: the reason must be one non-empty line"
+                shas+=(""); texts+=("Declined: $3") ;;
+            *) die "$usage" ;;
+        esac
+        ids+=("$1"); seen+="$1 "; shift 3
+    done
+    # GitHub lists a pushed commit late: up to 5 reads, 3 s apart.
+    local reads=0 commits="" sha missing
+    while :; do
+        missing=""
+        for i in "${!ids[@]}"; do
+            [ -n "${shas[i]}" ] || continue
+            sha="$(grep "^${shas[i]}" <<<"$commits")"
+            if [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then texts[i]="Fixed in $sha."; else missing="${shas[i]}"; fi
+        done
+        [ -n "$missing" ] || break
+        [ $reads -lt 5 ] || die "pr-answer: $missing is not one commit of PR $pr"
+        [ $reads -eq 0 ] || sleep 3
+        reads=$((reads + 1))
+        commits="$(gh_q api --paginate "repos/$REPO/pulls/$pr/commits" -q '.[].sha')" \
+            || die "pr-answer: cannot list the commits of PR $pr"
+    done
+    local list found
+    list="$(IFS=,; echo "${ids[*]}")"
+    found="$(threads_q "$pr" "([$list][]) as \$id
+            | (first(\$t.nodes[] | .comments.nodes[0] as \$c
+                | select(\$c.databaseId == \$id and (\$c.author.login | copilot))) // null)
+            | if . == null then \"\(\$id) none\"
+              else \"\(\$id) \(.id) \(if cut then \"unknown\" else answered end)\" end")" \
         || die "pr-answer: cannot read the threads of PR $pr"
-    [ "$found" != none ] || die "pr-answer: no Copilot thread starts with comment $id in PR $pr (first 100 threads)"
-    read -r thread answered <<<"$found"
-    [ "$answered" != unknown ] \
-        || die "pr-answer: comment $id has over 100 replies; an owner reply cannot be ruled out, nothing was written"
-    if [ "$answered" = false ]; then
-        # -f, never -F: -F reads a file when the value starts with "@".
-        gh_q api "repos/$REPO/pulls/$pr/comments/$id/replies" -f body="$text" >/dev/null \
-            || die "pr-answer: reply to $id failed"
-    fi
+    local threads=() states=() id thread state
+    while read -r id thread state; do
+        [ "$thread" != none ] || die "pr-answer: no Copilot thread starts with comment $id in PR $pr (first 100 threads)"
+        [ "$state" != unknown ] \
+            || die "pr-answer: comment $id has over 100 replies; an owner reply cannot be ruled out, nothing was written"
+        threads+=("$thread"); states+=("$state")
+    done <<<"$found"
+    [ ${#threads[@]} -eq ${#ids[@]} ] || die "pr-answer: cannot read the threads of PR $pr"
     local resolved
-    # shellcheck disable=SC2016 # GraphQL variables, not shell
-    resolved="$(gh_q api graphql -f id="$thread" -f query='
-        mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }' \
-        -q .data.resolveReviewThread.thread.isResolved)"
-    [ "$resolved" = true ] || die "pr-answer: replied, but resolving $id failed; run the same command again"
-    echo "PR $pr: comment $id answered and resolved"
+    for i in "${!ids[@]}"; do
+        if [ "${states[i]}" = false ]; then
+            # -f, never -F: -F reads a file when the value starts with "@".
+            gh_q api "repos/$REPO/pulls/$pr/comments/${ids[i]}/replies" -f body="${texts[i]}" >/dev/null \
+                || die "pr-answer: reply to ${ids[i]} failed; run the same command again"
+        fi
+        # shellcheck disable=SC2016 # GraphQL variables, not shell
+        resolved="$(gh_q api graphql -f id="${threads[i]}" -f query='
+            mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }' \
+            -q .data.resolveReviewThread.thread.isResolved)"
+        [ "$resolved" = true ] || die "pr-answer: resolving ${ids[i]} failed; run the same command again"
+    done
+    echo "PR $pr: ${#ids[@]} thread(s) answered and resolved"
 }
 
 cmd_status() {

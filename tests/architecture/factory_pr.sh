@@ -9,7 +9,8 @@ trap 'rm -rf "$WORK"' EXIT
 mkdir "$WORK/bin" || exit 1
 
 # The stub answers a call from $FIX/<name>.json through the -q filter, logs the
-# call on one line, and fails a call it has no fixture for. <name>.fail, if
+# call on one line, and fails a call it has no fixture for. <name>.stale.json
+# is served once instead of <name>.json. <name>.fail, if
 # present, makes that call fail; <name>.fail-once only the first time.
 cat >"$WORK/bin/gh" <<'STUB'
 #!/bin/bash
@@ -38,8 +39,10 @@ case "$args" in
 esac
 [ -e "$FIX/$name.fail" ] && exit 1
 [ -e "$FIX/$name.fail-once" ] && { rm "$FIX/$name.fail-once"; exit 1; }
-[ -f "$FIX/$name.json" ] || { echo "stub gh: no fixture $name" >&2; exit 1; }
-if [ -n "$q" ]; then jq -r "$q" "$FIX/$name.json"; else cat "$FIX/$name.json"; fi
+file="$FIX/$name.json"
+[ -e "$FIX/$name.stale.json" ] && { mv "$FIX/$name.stale.json" "$FIX/served"; file="$FIX/served"; }
+[ -f "$file" ] || { echo "stub gh: no fixture $name" >&2; exit 1; }
+if [ -n "$q" ]; then jq -r "$q" "$file"; else cat "$file"; fi
 STUB
 printf '#!/bin/sh\nexit 0\n' >"$WORK/bin/sleep"
 chmod +x "$WORK/bin/gh" "$WORK/bin/sleep" || exit 1
@@ -182,7 +185,7 @@ wait_later_head() {
     review "$BOT[bot]" "$OLD_SHA" "### Old review"
     answered
     run pr-wait 5
-    rc_is 0 && requests 0 && out_has "unanswered: 0" && out_has "Old review"
+    rc_is 0 && requests 0 && out_has "unanswered: 0" && out_has "copilot: reviewed"
 }
 
 wait_requests_once() {
@@ -209,6 +212,56 @@ unanswered() {
 wait_unanswered_open() { unanswered false false; }
 wait_unanswered_outdated() { unanswered false true; }
 wait_unanswered_resolved() { unanswered true false; }
+
+# Nothing to act on: three lines. A skipped check, a clean merge state and the
+# review's text are not printed.
+wait_quiet() {
+    printf 'build\tpass\t1m\turl\ndocs\tskipping\t0\turl\n' >"$FIX/checks.json"
+    answered
+    run pr-wait 5
+    rc_is 0 && [ "$OUT" = $'PR 5 @ 1111111: checks PASS\ncopilot: reviewed\nunanswered: 0' ] || fail "not quiet"
+}
+wait_merge_dirty() {
+    echo "{\"mergeStateStatus\":\"DIRTY\"}" >"$FIX/merge.json"
+    answered
+    run pr-wait 5
+    out_has "merge state: DIRTY"
+}
+comments_compact() {
+    threads false "$(thread T1 false false "$(comment 10 "$BOT" $'one\r\n\r\ntwo')")" \
+        "$(thread T2 false false "$(comment 30 owner "note")")"
+    run pr-comments 5
+    rc_is 0 && [ "$OUT" = $'[a.c:3] id 10: one\n    two\n[a.c:3] owner id 30: note\nunanswered: 1' ] || fail "listing"
+}
+
+# Two Copilot threads, comments 10 and 20.
+two_threads() {
+    threads false "$(thread T1 false false "$(comment 10 "$BOT" x)")" \
+        "$(thread T2 false false "$(comment 20 "$BOT" y)")"
+}
+answer_many() {
+    two_threads
+    run pr-answer 5 20 declined "why" 10 fixed "${OLD_SHA:0:7}"
+    rc_is 0 && replies 2 && resolves 2 \
+        && logged 1 "comments/20/replies -f body=Declined: why" \
+        && logged 1 "comments/10/replies -f body=Fixed in $OLD_SHA." \
+        && logged 1 reviewThreads \
+        && { [ "$OUT" = "PR 5: 2 thread(s) answered and resolved" ] || fail "summary"; }
+}
+# One bad answer among good ones: nothing is written.
+answer_refused_batch() {
+    two_threads
+    refused 5 10 declined why 77 declined why && refused 5 10 declined why 20 fixed 3333333 \
+        && refused 5 10 declined why 20 declined "" && refused 5 10 declined why 20 declined \
+        && refused 5 10 declined why 10 declined why && refused 5 10 declined why 010 declined why
+}
+# GitHub lists a pushed commit late.
+answer_lag() {
+    echo '[]' >"$FIX/commits.stale.json"
+    run pr-answer 5 10 fixed "${OLD_SHA:0:7}"
+    rc_is 0 && replies 1 && logged 2 "pulls/5/commits"
+}
+answer_refused_bounded() { refused 5 10 fixed 3333333 && logged 5 "pulls/5/commits"; }
 
 # The owner's reply in an unsubmitted review is visible to no one else.
 pending_reply() {
