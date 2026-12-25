@@ -50,7 +50,7 @@ Load only:
 
 ## Decision Ladder
 
-Agents decide. Climb one step only when the step before did not settle it:
+Agents decide. First check step 4: a case on that list goes to the owner before anyone acts on it, however reversible or obvious it looks. Everything else starts at step 1; climb one step only when the step before did not settle it:
 
 1. **Investigate**: spec rule, ADR, source, tests, git history, upstream docs. Most questions end here.
 2. **Decide and record**: several valid options and the choice can be undone in a later PR → take the simplest one that meets the spec, and write `Ruling: <decision> — <why> — <cost if wrong>` in the report and commit body.
