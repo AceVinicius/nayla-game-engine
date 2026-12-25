@@ -99,13 +99,16 @@ static void window_sync_size(PlatformWindow *window) {
     }
 }
 
-/* PLATFORM-043: the sticky flag is set once; CLOSE_REQUESTED is queued the first time only. */
+/* PLATFORM-043: the sticky flag is set once; CLOSE_REQUESTED is queued the first
+ * time only, and never for a window still being created (PLATFORM-041). */
 static void window_request_close(PlatformWindow *window) {
     if (window->should_close) {
         return;
     }
     window->should_close = true;
-    platform_queue_push(&window->platform->queue, window->platform->logger, window, PLATFORM_EVENT_WINDOW_CLOSE_REQUESTED, 0, 0);
+    if (!window->creating) {   /* creation queues no event (PLATFORM-041); the flag keeps the request */
+        platform_queue_push(&window->platform->queue, window->platform->logger, window, PLATFORM_EVENT_WINDOW_CLOSE_REQUESTED, 0, 0);
+    }
 }
 
 /* Releases the OS objects of a window in PLATFORM-044 order: the back pointer
