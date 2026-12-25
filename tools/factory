@@ -256,7 +256,8 @@ is_number() { [[ "$1" =~ ^[0-9]+$ ]]; }
 
 # Review threads of PR $1 through the jq filter $2, where $t is the connection.
 # A thread is answered when the owner commented in it, whatever the thread's
-# state; a PENDING comment (unsubmitted review) does not count.
+# state; a PENDING comment (unsubmitted review) does not count. Only 100 comments
+# are read: `cut` is a thread where an owner reply cannot be ruled out.
 # Fails on a gh error and on an empty answer: both are unknown.
 threads_q() {
     local out
@@ -266,8 +267,9 @@ threads_q() {
           repository(owner: $owner, name: $name) { pullRequest(number: $pr) {
             reviewThreads(first: 100) { pageInfo { hasNextPage } nodes {
               id isResolved isOutdated path line originalLine
-              comments(first: 100) { nodes { databaseId state author { login } body } } } } } } }' \
+              comments(first: 100) { pageInfo { hasNextPage } nodes { databaseId state author { login } body } } } } } } }' \
         -q "$JQ_TRUST"'def answered: any(.comments.nodes[]; (.author.login | owner) and .state != "PENDING");
+            def cut: (answered | not) and .comments.pageInfo.hasNextPage != false;
             .data.repository.pullRequest.reviewThreads as $t | '"$2")" || return 1
     [ -n "$out" ] || return 1
     printf '%s\n' "$out"
@@ -278,24 +280,28 @@ threads_q() {
 # Body lines are indented, so a body cannot forge a line of this output.
 # Returns 0 when N is 0, 11 when it is not, 12 when it is unknown.
 list_threads() {
-    local out n complete
-    # The first line is "<N> <all threads listed>"; only it is parsed.
+    local out n complete cut
+    # The first line is "<N> <all threads listed> <cut>"; only it is parsed.
     # shellcheck disable=SC2016 # jq variables, not shell
     out="$(threads_q "$1" '
         [$t.nodes[] | . + {login: .comments.nodes[0].author.login}] as $all
         | [$all[] | select((.login | copilot) and (answered | not))] as $new
         | [$all[] | select((.login | owner) and (.isResolved | not))] as $mine
         | ([$all[] | select((.isResolved or (.login | trusted)) | not)] | length) as $skipped
-        | "\($new | length) \($t.pageInfo.hasNextPage == false)",
+        | "\($new | length) \($t.pageInfo.hasNextPage == false) \([$new[] | select(cut)] | length)",
           (($new + $mine)[]
            | "[\(.path):\(.line // .originalLine // "file")] (id \(.comments.nodes[0].databaseId), \(.login)) \(.comments.nodes[0].body)"
            | gsub("\r\n?|\n"; "\n    ")),
           (if $skipped > 0 then "skipped \($skipped) thread(s) by untrusted authors" else empty end)')" \
         || { echo "unanswered: unknown (gh failed)"; return 12; }
-    read -r n complete <<<"${out%%$'\n'*}"
+    read -r n complete cut <<<"${out%%$'\n'*}"
     case "$out" in *$'\n'*) printf '%s\n' "${out#*$'\n'}" ;; esac
     if [ "$complete" != true ]; then
         echo "unanswered: unknown (more than 100 threads; $n in the first 100)"
+        return 12
+    fi
+    if [ "$cut" != 0 ]; then
+        echo "unanswered: unknown (more than 100 comments in $cut unanswered thread(s))"
         return 12
     fi
     echo "unanswered: $n"
@@ -443,11 +449,13 @@ cmd_pr_answer() {
     local found thread answered
     found="$(threads_q "$pr" "first(\$t.nodes[] | .comments.nodes[0] as \$c
             | select(\$c.databaseId == $id and (\$c.author.login | copilot))) // null
-            | if . == null then \"none\" else \"\(.id) \(answered)\" end")" \
+            | if . == null then \"none\" else \"\(.id) \(if cut then \"unknown\" else answered end)\" end")" \
         || die "pr-answer: cannot read the threads of PR $pr"
     [ "$found" != none ] || die "pr-answer: no Copilot thread starts with comment $id in PR $pr (first 100 threads)"
     read -r thread answered <<<"$found"
-    if [ "$answered" != true ]; then
+    [ "$answered" != unknown ] \
+        || die "pr-answer: comment $id has over 100 replies; an owner reply cannot be ruled out, nothing was written"
+    if [ "$answered" = false ]; then
         # -f, never -F: -F reads a file when the value starts with "@".
         gh_q api "repos/$REPO/pulls/$pr/comments/$id/replies" -f body="$text" >/dev/null \
             || die "pr-answer: reply to $id failed"

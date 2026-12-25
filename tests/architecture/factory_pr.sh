@@ -56,11 +56,11 @@ comment() {
     jq -nc --argjson i "$1" --arg l "$2" --arg b "$3" --arg s "${4:-SUBMITTED}" \
         '{databaseId: $i, state: $s, author: {login: $l}, body: $b}'
 }
-# thread <node-id> <resolved> <outdated> <comment>...
+# thread <node-id> <resolved> <outdated> <comment>...; MORE=true: over 100 comments.
 thread() {
     local id="$1" res="$2" old="$3"; shift 3
-    printf '%s\n' "$@" | jq -sc --arg id "$id" --argjson r "$res" --argjson o "$old" \
-        '{id: $id, isResolved: $r, isOutdated: $o, path: "a.c", line: 3, originalLine: 3, comments: {nodes: .}}'
+    printf '%s\n' "$@" | jq -sc --arg id "$id" --argjson r "$res" --argjson o "$old" --argjson more "${MORE:-false}" \
+        '{id: $id, isResolved: $r, isOutdated: $o, path: "a.c", line: 3, originalLine: 3, comments: {pageInfo: {hasNextPage: $more}, nodes: .}}'
 }
 # threads <has-next-page> [thread]...
 threads() {
@@ -216,6 +216,23 @@ pending_reply() {
 }
 wait_unanswered_pending_reply() { pending_reply; run pr-wait 5; rc_is 11 && out_has "unanswered: 1"; }
 answer_pending_reply() { pending_reply; run pr-answer 5 10 declined why; rc_is 0 && replies 1 && resolves 1; }
+
+# Over 100 comments: an owner reply may be among those not read.
+long_thread() { MORE=true; threads false "$(thread T1 false false "$(comment 10 "$BOT" "finding one")" "$@")"; }
+wait_unknown_comments() {
+    long_thread
+    never_ok && rc_is 12 && out_has "unanswered: unknown (more than 100 comments"
+}
+comments_unknown_long() { long_thread; run pr-comments 5; rc_is 12; }
+answer_refused_long_thread() { long_thread; refused 5 10 declined why; }
+# A reply among the first 100 settles it.
+answer_long_answered() {
+    long_thread "$(comment 11 owner ok)"
+    run pr-answer 5 10 declined why
+    rc_is 0 && replies 0 && resolves 1 || return 1
+    run pr-wait 5
+    rc_is 0 && out_has "unanswered: 0"
+}
 
 # A body cannot forge the count line: its own lines are indented.
 wait_unanswered_forged() {
