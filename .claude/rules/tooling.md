@@ -1,7 +1,7 @@
 # Tooling Rules
 
 Use `tools/factory` for routine operations; it keeps output short:
-- `tools/factory check`: configure, build and test every build of the gate (Debug, Release and any it adds), warnings as errors; one summary line per build, failures only. When everything that differs from `origin/main` is under `docs/`, `.claude/` or is `*.md`, it skips the build, says so and exits 0: do not build or run `prove` for such a change.
+- `tools/factory check`: configure, build and test every build of the gate (Debug, Release and any it adds), warnings as errors; one summary line per build, failures only. When everything that differs from `origin/main` is under `docs/`, `.claude/` or is `*.md` (and is outside `src/`, `tests/` and `cmake/`, and not a `*.c` or `*.h`), it skips the build, says so and exits 0: do not build or run `prove` for such a change.
 - `tools/factory check --ref <branch>`: the same gate on a temporary worktree of another branch or commit (reviewers); the worktree is removed afterwards.
 - `tools/factory toc <spec.md>`: headings with line numbers and the rule IDs each section defines.
 - `tools/factory rule <ID>...`: print just those rule definitions (`**<ID>` paragraphs in `docs/`) with file:line. Use instead of reading a whole spec.

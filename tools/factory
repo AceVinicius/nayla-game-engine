@@ -110,22 +110,29 @@ cmd_test() {
     run_tests "$type" "$regex" || exit 1
 }
 
-# True only when every change against origin/main (committed, uncommitted and
-# untracked) is under docs/ or .claude/, or is *.md: none of it can alter a
-# build. ci.yml's `changes` job uses the same set. Any doubt (git failure,
+# True only when every change against origin/main (committed, staged, unstaged
+# and untracked) is under docs/ or .claude/, or is *.md, and none is under src/,
+# tests/ or cmake/ (the build scans those trees whatever the file type) or is a
+# *.c or *.h. ci.yml's `changes` job uses the same set. Any doubt (git failure,
 # empty list) is false, so the gate builds.
 docs_only() {
     local base files f
     base="$(git -C "$PROJECT_DIR" merge-base origin/main HEAD 2>/dev/null)" || return 1
     # The HEAD diff also lists a commit that the working tree has since undone.
     files="$(git -C "$PROJECT_DIR" diff --name-only --no-renames "$base" HEAD -- \
+        && git -C "$PROJECT_DIR" diff --name-only --no-renames --cached "$base" -- \
         && git -C "$PROJECT_DIR" diff --name-only --no-renames "$base" -- \
         && git -C "$PROJECT_DIR" ls-files --others --exclude-standard)" || return 1
     [ -n "$files" ] || return 1
     # A loop, not `| grep -q`: under pipefail an early match could fail the
     # pipeline and read as "no code changed".
     while IFS= read -r f; do
-        case "$f" in ''|docs/*|.claude/*|*.md) ;; *) return 1 ;; esac
+        case "$f" in
+            '') ;;
+            src/*|tests/*|cmake/*|*.c|*.h) return 1 ;;
+            docs/*|.claude/*|*.md) ;;
+            *) return 1 ;;
+        esac
     done <<<"$files" || return 1
 }
 
@@ -148,7 +155,7 @@ cmd_check() {
         exit $?
     fi
     if docs_only; then
-        echo "check: build skipped, only docs/, .claude/ and *.md differ from origin/main"
+        echo "check: build skipped, only docs, .claude/ and *.md outside the code trees differ from origin/main"
         exit 0
     fi
     local status=0 type out; out="$(mktemp)"
