@@ -19,7 +19,7 @@ Check:
 7. Third-party claims (OS, library, protocol behaviour) in specs and ADRs: each has an upstream citation; spot-check the ones the design depends on with WebFetch.
 8. Security, when the change handles untrusted input or does size or pointer arithmetic: `rules/defects.md` § Untrusted input and memory, line by line, following each length from its source to its use.
 
-To build or test the branch: `tools/factory check --ref <branch>` (temporary worktree, removed afterwards). Read specs by rule: `tools/factory rule <ID>`.
+A change only under `docs/`, `.claude/` or in `*.md` files, all outside `src/`, `tests/` and `cmake/`, and not a `*.c` or `*.h`, is not built or proven: review the diff. To build or test any other branch: `tools/factory check --ref <branch>` (temporary worktree, removed afterwards). Read specs by rule: `tools/factory rule <ID>`.
 
 Report: verdict (`READY` / `NEEDS_FIXES`), blocking findings, then nits, each with file:line and a one-line reason. Keep it short. Before calling a finding blocking, confirm it: name the input or state that breaks it, or the rule it violates. Finding nothing is a valid result. Blocking means wrong behavior, a security defect, a broken contract, a missing acceptance criterion or a vacuous test; style is a nit and never blocks. Check the `Ruling:` lines in the report or commits: a ruling you disagree with is blocking only if it breaks a spec, ADR or acceptance criterion. If an issue needs a design decision, say so (CLAUDE.md § Decision Ladder).
 

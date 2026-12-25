@@ -120,6 +120,32 @@ cmd_test() {
     run_tests "$type" "$regex" || exit 1
 }
 
+# True only when every change against origin/main (committed, staged, unstaged
+# and untracked) is under docs/ or .claude/, or is *.md, and none is under src/,
+# tests/ or cmake/ (the build scans those trees whatever the file type) or is a
+# *.c or *.h. ci.yml's `changes` job uses the same set. Any doubt (git failure,
+# empty list) is false, so the gate builds.
+docs_only() {
+    local base files f
+    base="$(git -C "$PROJECT_DIR" merge-base origin/main HEAD 2>/dev/null)" || return 1
+    # The HEAD diff also lists a commit that the working tree has since undone.
+    files="$(git -C "$PROJECT_DIR" diff --name-only --no-renames "$base" HEAD -- \
+        && git -C "$PROJECT_DIR" diff --name-only --no-renames --cached "$base" -- \
+        && git -C "$PROJECT_DIR" diff --name-only --no-renames "$base" -- \
+        && git -C "$PROJECT_DIR" ls-files --others --exclude-standard)" || return 1
+    [ -n "$files" ] || return 1
+    # A loop, not `| grep -q`: under pipefail an early match could fail the
+    # pipeline and read as "no code changed".
+    while IFS= read -r f; do
+        case "$f" in
+            '') ;;
+            src/*|tests/*|cmake/*|*.c|*.h) return 1 ;;
+            docs/*|.claude/*|*.md) ;;
+            *) return 1 ;;
+        esac
+    done <<<"$files" || return 1
+}
+
 # The pre-PR gate: Debug, Release and Debug with ASan+UBSan; warnings as errors, full ctest.
 # `check --ref <ref>` runs it on a temporary detached worktree of <ref>, so a
 # reviewer can build a branch without touching any checkout.
@@ -137,6 +163,10 @@ cmd_check() {
         echo "ref $2 @ $(git -C "$tree" rev-parse --short HEAD)"
         FACTORY_ROOT="$tree" "${BASH_SOURCE[0]}" check
         exit $?
+    fi
+    if docs_only; then
+        echo "check: build skipped, only docs, .claude/ and *.md outside the code trees differ from origin/main"
+        exit 0
     fi
     local status=0 type out; out="$(mktemp)"
     for type in debug release sanitize; do
@@ -211,6 +241,15 @@ cmd_prove() {
 # Exit status is gh's: grep -v finding nothing to print is not a failure.
 gh_q() { gh "$@" 2>/dev/null | { grep -vE '^(hint: if you need to wait|    gh event listen|  - (It prints the first event|Add `--timeout`|Events carry no details|It misses changes|See `gh event listen|Event subscriptions are in preview))' || true; }; }
 
+# Trust: the repository is public. Only the owner (from REPO) is trusted for
+# issues, review comments and reviews; Copilot, by exact login, for review
+# comments and reviews. Text by anyone else is never printed, only counted.
+# These are jq definitions to prefix to a -q filter; a null login is untrusted.
+OWNER="${REPO%/*}"
+JQ_TRUST='def copilot: . == "Copilot" or . == "copilot-pull-request-reviewer"
+    or . == "copilot-pull-request-reviewer[bot]";
+def trusted: . == "'"$OWNER"'" or copilot; '
+
 # Waits for every CI check on a PR, requests a Copilot review if none exists,
 # then prints the check summary, failing log lines and review comments.
 cmd_pr_wait() {
@@ -226,7 +265,7 @@ cmd_pr_wait() {
     # Prints a count, or nothing if the API call failed.
     copilot_reviews() {
         gh_q api --paginate "repos/$REPO/pulls/$pr/reviews" \
-            -q "[.[]|select((.user.login|test(\"copilot\")) and .commit_id == \"$head\")]|length" \
+            -q "$JQ_TRUST[.[]|select((.user.login|copilot) and .commit_id == \"$head\")]|length" \
             | awk '{s += $1} END {if (NR) print s}'
     }
     [ "$(copilot_reviews)" = 0 ] && \
@@ -262,10 +301,23 @@ cmd_pr_wait() {
             [ $rc -eq 0 ] && rc=9 ;;
         *)
             gh_q api --paginate "repos/$REPO/pulls/$pr/reviews" \
-                -q ".[]|select((.user.login|test(\"copilot\")) and .commit_id == \"$head\")|\"copilot: \" + (.body|split(\"\n\")|map(select(test(\"^### \")))|join(\" \"))" ;;
+                -q "$JQ_TRUST.[]|select((.user.login|copilot) and .commit_id == \"$head\")|\"copilot: \" + (.body|split(\"\n\")|map(select(test(\"^### \")))|join(\" \"))" ;;
     esac
     gh_q api --paginate "repos/$REPO/pulls/$pr/comments" \
-        -q ".[]|select(.in_reply_to_id==null and .commit_id == \"$head\")|\"  [\" + .path + \":\" + ((.line // .original_line)|tostring) + \"] (id \" + (.id|tostring) + \") \" + .body"
+        -q "$JQ_TRUST.[]|select(.in_reply_to_id==null and .commit_id == \"$head\" and (.user.login|trusted))|\"  [\" + .path + \":\" + ((.line // .original_line)|tostring) + \"] (id \" + (.id|tostring) + \") \" + .body"
+    # Reviews and thread-opening comments of this head by anyone else: a count.
+    # One count per page; a failed call is unknown, never zero.
+    local skipped by_review by_comment
+    if by_review="$(gh_q api --paginate "repos/$REPO/pulls/$pr/reviews" \
+            -q "$JQ_TRUST[.[]|select(.commit_id == \"$head\" and (.user.login|trusted|not))]|length")" \
+        && by_comment="$(gh_q api --paginate "repos/$REPO/pulls/$pr/comments" \
+            -q "$JQ_TRUST[.[]|select(.in_reply_to_id==null and .commit_id == \"$head\" and (.user.login|trusted|not))]|length")"
+    then
+        skipped="$(printf '%s\n' "$by_review" "$by_comment" | awk '{s += $1} END {print s + 0}')"
+        [ "$skipped" -eq 0 ] || echo "skipped $skipped review(s)/comment(s) by untrusted authors"
+    else
+        echo "skipped count unknown (gh failed)"
+    fi
     gh_q pr view "$pr" --repo "$REPO" --json mergeStateStatus -q '"merge state: " + .mergeStateStatus'
     # gh pr checks follows the live head; the reviews above are pinned to $head.
     # A push during the wait would mix the two, so success needs the same head.
@@ -277,18 +329,25 @@ cmd_pr_wait() {
     return $rc
 }
 
-# Issue title, state and body only: no comments, no gh hints.
+# Issue title, state and body only: no comments, no gh hints. An issue by
+# anyone but the owner is refused, title included.
 cmd_issue() {
     [ -n "${1:-}" ] || die "usage: factory issue <number>"
     local out
-    out="$(gh_q issue view "$1" --repo "$REPO" --json number,title,state,body \
-        -q '"#" + (.number|tostring) + " " + .title + " [" + .state + "]\n\n" + .body')"
+    out="$(gh_q issue view "$1" --repo "$REPO" --json number,title,state,body,author \
+        -q 'if .author.login == "'"$OWNER"'"
+            then "#" + (.number|tostring) + " " + .title + " [" + .state + "]\n\n" + .body
+            else "untrusted " + (.author.login // "unknown") end')"
     [ -n "$out" ] || die "issue $1 not found (or gh is not authenticated)"
+    case "$out" in
+        "untrusted "*) die "issue $1 refused: author ${out#untrusted } is not the repository owner" ;;
+    esac
     printf '%s\n' "$out"
 }
 
 # Unresolved, non-outdated review threads on a PR: path:line, author, first
 # comment. Resolved and outdated threads are noise for whoever fixes them.
+# A thread opened by an untrusted author is only counted.
 cmd_pr_comments() {
     [ -n "${1:-}" ] || die "usage: factory pr-comments <pr-number>"
     local out
@@ -299,11 +358,15 @@ cmd_pr_comments() {
             reviewThreads(first: 100) { pageInfo { hasNextPage } nodes {
               isResolved isOutdated path line originalLine
               comments(first: 1) { nodes { databaseId author { login } body } } } } } } }' \
-        -q '.data.repository.pullRequest.reviewThreads as $t
-            | ($t.nodes[] | select((.isResolved or .isOutdated) | not)
+        -q "$JQ_TRUST"'.data.repository.pullRequest.reviewThreads as $t
+            | [$t.nodes[] | select((.isResolved or .isOutdated) | not)] as $open
+            | ([$open[] | select(.comments.nodes[0].author.login | trusted | not)] | length) as $skipped
+            | ($open[]
+               | select(.comments.nodes[0].author.login | trusted)
                | .comments.nodes[0] as $c
                | "[" + .path + ":" + ((.line // .originalLine // "file")|tostring) + "] (id "
                  + ($c.databaseId|tostring) + ", " + $c.author.login + ") " + $c.body),
+              (if $skipped > 0 then "skipped " + ($skipped|tostring) + " thread(s) by untrusted authors" else empty end),
               (if $t.pageInfo.hasNextPage then "WARNING: more than 100 threads; only the first 100 were checked" else empty end)')" \
         || die "PR $1 not found (or gh is not authenticated)"
     [ -n "$out" ] && printf '%s\n' "$out" || echo "PR $1: no unresolved review threads"

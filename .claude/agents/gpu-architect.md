@@ -12,6 +12,4 @@ Design GPU API implementable equally by Vulkan/D3D12/Metal (not renamed Vulkan).
 
 Cite upstream documentation or source (a link) for every OS, library or protocol behaviour the design relies on; never from memory (rules/defects.md § Specs and ADRs).
 
-Follow rules/delivery.md (git, verification, output budget, report format).
-
 Not yet exercised on a real task: expect to refine this prompt after its first run.

@@ -10,8 +10,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Docs-only PRs (docs/, *.md) skip the build steps. The jobs still run, so every
-  # required matrix check reports success. Any doubt (push, diff error) builds.
+  # PRs changing only docs/, .claude/ or *.md skip the build steps, unless a
+  # file is under src/, tests/ or cmake/ or is a *.c or *.h (same set as
+  # `tools/factory check`). The jobs still run, so every required matrix check
+  # reports success. Any doubt (push, diff error) builds.
   changes:
     runs-on: ubuntu-latest
     outputs:
@@ -27,7 +29,8 @@ jobs:
         run: |
           code=true
           if [ "$EVENT" = "pull_request" ] && files="$(git diff --name-only --no-renames "origin/$BASE...HEAD")" \
-             && [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE '^docs/|\.md$'; then
+             && [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qE '^(src|tests|cmake)/|\.[ch]$' \
+             && ! printf '%s\n' "$files" | grep -qvE '^(docs|\.claude)/|\.md$'; then
             code=false
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
