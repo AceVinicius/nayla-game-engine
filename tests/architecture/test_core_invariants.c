@@ -60,6 +60,13 @@
     {"LOG-INV-9: no " name " in core or renderer", \
      "grep -rE '" pat "' " BOTH NOT_IN("/log_console.c:")}
 
+/* Unbounded string writes, banned in all engine code; one row per name. A grep
+ * error (exit 2, e.g. a missing path) counts as a violation here. */
+#define NO_UNBOUNDED(name) \
+    {"security: no " name " call in src/ or main.c", \
+     "grep -rnE '\\b" name "[[:space:]]*\\(' " Q(NAYLA_REPO_ROOT "/src") " " Q(NAYLA_REPO_ROOT "/main.c") \
+     "; test $? -ne 1"}
+
 typedef struct {
     const char *label;
     const char *violation_cmd;
@@ -73,6 +80,10 @@ static const Check checks[] = {
     NO_FORBIDDEN("platform native.h", NATIVE_H),
     NO_FORBIDDEN("gpu api.h", GPU_API_H),
     NO_GPU_SDK("core and renderer", BOTH),
+    /* Every conditional form, not only #ifdef. A condition continued on the next
+     * line with a backslash is not seen. A grep error counts as a violation. */
+    {"no GPU SDK branching (#if on Vulkan, D3D12 or Metal) in core and renderer",
+     "grep -rniE '^[[:space:]]*#[[:space:]]*(el)?if(n?def)?\\b.*(vulkan|d3d12|metal)' " BOTH "; test $? -ne 1"},
 
     /* PLAT-INV-3(c): the same lists forbid_platform_os_sdk reads at build time,
      * over every OS backend directory whichever backend is selected. A missing
@@ -111,6 +122,11 @@ static const Check checks[] = {
     NO_STREAM("fwrite", "\\bfwrite\\s*\\("),
     NO_STREAM("stdout", "\\bstdout\\b"),
     NO_STREAM("stderr", "\\bstderr\\b"),
+
+    NO_UNBOUNDED("strcpy"),
+    NO_UNBOUNDED("strcat"),
+    NO_UNBOUNDED("sprintf"),
+    NO_UNBOUNDED("gets"),
 
     {"RESULT-INV-4: public headers return EngineResult, not bare int32_t",
      "grep -E '^int32_t [a-z_]*_(init|shutdown|create|destroy)' '" NAYLA_CORE_SRC_DIR "/engine.h' '"
