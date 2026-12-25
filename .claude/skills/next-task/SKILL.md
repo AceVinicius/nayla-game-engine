@@ -9,7 +9,7 @@ argument-hint: "[issue numbers | --count N]"
 
 Arguments: `$ARGUMENTS`. Bare numbers are issue numbers: do those. `--count N`: pick and do N. Nothing: do one.
 
-You are the orchestrator (CLAUDE.md § Orchestrator): dispatch and decide; do not edit code, build or test here. Running this skill is the owner's go-ahead to push `task/*` branches, open PRs and reply to review comments for these issues, and, after a goal check, to create the missing tasks or to comment on the goal and close it. It is not a go-ahead to merge.
+You are the orchestrator (CLAUDE.md § Orchestrator): dispatch and decide; do not edit code, build or test here. Running this skill is the owner's go-ahead to push `task/*` branches, open PRs and reply to review comments for these issues, and, after a goal check, to create the missing tasks or to comment on the goal and close it, and to create the rule-update task of step 6. It is not a go-ahead to merge.
 
 ## 1. Pick
 - Resume first: `gh pr list`. An open PR of ours with failing checks or unresolved comments comes before new work: note its number and head branch, and go to step 5 without creating a PR. Its agents are gone in a new session, so replace the implementer (below).
@@ -48,9 +48,9 @@ Ready means checks green, no unresolved comment that needs work, reviewer `READY
 
 After a merge, remove the task's worktree with `git worktree remove` (without `--force`; if it refuses, report what is left in it).
 
-**Goal check**: list a goal's tasks with `gh issue list --state all --search '"Parent: #<goal>" in:body'`. When all are closed (a merged PR closes its task), spawn `reviewer` once with the goal number. Gaps → `task-planner` creates the missing tasks. No gaps → comment the evidence on the goal issue and close it.
+**Goal check**: a goal is due when `gh issue list --state open --search '"Parent: #<goal>" in:body'` succeeds and prints nothing, and the same search with `--state closed` prints at least one task (a merged PR closes its task). A failed command is unknown, not empty. Then spawn `reviewer` once with the goal number. Gaps → `task-planner` creates the missing tasks. No gaps → comment the evidence on the goal issue and close it.
 
-**Learn**: a blocking finding of a class not in `rules/defects.md` that an earlier PR also had (search the merged PR bodies; list the blocking classes found under "Review findings" in each PR body) → propose the one-line rule in the final report.
+**Learn**: a blocking finding of a class not in `rules/defects.md` that an earlier PR also had (search the merged PR bodies; list the blocking classes found under "Review findings" in each PR body) → have `task-planner` create a task that adds the one-line rule to `rules/defects.md` (unless one is already open), and name it in the final report.
 
 Final report, at most 15 lines:
 - PRs ready to merge, in merge order, with links;
