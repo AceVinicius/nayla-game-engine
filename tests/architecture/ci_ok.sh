@@ -20,26 +20,29 @@ verdict() {
 }
 
 #        want  name                       changes   code    job results
-verdict pass "all success"                success   true    success success success
-verdict pass "success with code=false"    success   false   success success success
-verdict pass "skipped with code=false"    success   false   skipped skipped skipped
-verdict fail "one failure"                success   true    success failure success
-verdict fail "one failure, code=false"    success   false   skipped failure skipped
-verdict fail "one cancelled"              success   true    success success cancelled
-verdict fail "one cancelled, code=false"  success   false   cancelled skipped skipped
-verdict fail "skipped with code=true"     success   true    success skipped success
-verdict fail "changes failed"             failure   true    success success success
-verdict fail "changes skipped"            skipped   false   skipped skipped skipped
-verdict fail "empty changes"              ""        true    success success success
-verdict fail "empty code"                 success   ""      success success success
-verdict fail "unknown code"               success   yes     success success success
-verdict fail "unknown result"             success   true    success maybe success
-verdict fail "unknown result, code=false" success   false   skipped maybe skipped
-verdict fail "empty result"               success   true    success "" success
-verdict fail "empty result, code=false"   success   false   "" skipped skipped
+verdict pass "all success"                success   true    success success success success
+verdict pass "success with code=false"    success   false   success success success success
+verdict pass "skipped with code=false"    success   false   skipped skipped skipped skipped
+verdict fail "one failure"                success   true    success failure success success
+verdict fail "one failure, code=false"    success   false   skipped failure skipped skipped
+verdict fail "one cancelled"              success   true    success success success cancelled
+verdict fail "one cancelled, code=false"  success   false   cancelled skipped skipped skipped
+verdict fail "skipped with code=true"     success   true    success skipped success success
+verdict fail "changes failed"             failure   true    success success success success
+verdict fail "changes skipped"            skipped   false   skipped skipped skipped skipped
+verdict fail "empty changes"              ""        true    success success success success
+verdict fail "empty code"                 success   ""      success success success success
+verdict fail "unknown code"               success   yes     success success success success
+verdict fail "unknown result"             success   true    success maybe success success
+verdict fail "unknown result, code=false" success   false   skipped maybe skipped skipped
+verdict fail "empty result"               success   true    success "" success success
+verdict fail "empty result, code=false"   success   false   "" skipped skipped skipped
 verdict fail "no arguments"
 verdict fail "no code"                    success
 verdict fail "no job results"             success   true
+verdict fail "one result omitted"         success   true    success success success
+verdict fail "one omitted, code=false"    success   false   skipped skipped skipped
+verdict fail "one result too many"        success   true    success success success success success
 
 # The job keys under `jobs:`. A line at that depth which is not a plain key
 # prints as "?", so the comparison below fails instead of missing a job.
@@ -62,7 +65,8 @@ wired() {
     needs="$(printf '%s\n' "$block" | sed -n 's/^    needs: \[\(.*\)\]$/\1/p' | tr -d ' ' | tr ',' '\n' | sort)"
     [ -n "$jobs" ] && [ "$jobs" = "$needs" ] \
         || echo "ci-ok needs [$(echo $needs)], the other jobs are [$(echo $jobs)]"
-    run="$(printf '%s\n' "$block" | sed -n 's|^ *run: tools/ci/ci-ok\.sh ||p')"
+    # Without a YAML comment: an argument written there is never passed.
+    run="$(printf '%s\n' "$block" | sed -n 's|^ *run: tools/ci/ci-ok\.sh ||p' | sed 's/[[:space:]]#.*//')"
     # The script reads `changes` first and its `code` output second.
     want=""
     for var in 'needs\.changes\.result' 'needs\.changes\.outputs\.code'; do
@@ -83,13 +87,24 @@ wired() {
 why="$(wired "$WORKFLOW")"
 [ -z "$why" ] || fail "$why"
 
-# The comparison above must bite: a job nobody listed.
-extra="$(mktemp)" || exit 1
-trap 'rm -f "$extra"' EXIT
-{ cat "$WORKFLOW" && printf '\n  extra:\n    runs-on: ubuntu-latest\n'; } >"$extra" || exit 1
-case "$(wired "$extra")" in
+# The script takes exactly as many results as the workflow has build jobs.
+# shellcheck disable=SC2046 # one argument per job
+verdict pass "one result per job of ci.yml" success true \
+    $(jobs_of "$WORKFLOW" | grep -vxE 'changes|ci-ok' | sed 's/.*/success/')
+
+# The wiring check must bite: a job nobody listed, and an argument that is only
+# in a comment.
+broken="$(mktemp)" || exit 1
+trap 'rm -f "$broken"' EXIT
+{ cat "$WORKFLOW" && printf '\n  extra:\n    runs-on: ubuntu-latest\n'; } >"$broken" || exit 1
+case "$(wired "$broken")" in
     *"the other jobs are"*extra*) ;;
     *) fail "an extra job in the workflow was not reported" ;;
+esac
+sed '/run: tools\/ci\/ci-ok/s/ "\$MACOS"/ # "$MACOS"/' "$WORKFLOW" >"$broken" || exit 1
+case "$(wired "$broken")" in
+    *"result of macos"*) ;;
+    *) fail "a commented-out argument was counted" ;;
 esac
 
 [ $status -eq 0 ] && echo "ci_ok: OK"

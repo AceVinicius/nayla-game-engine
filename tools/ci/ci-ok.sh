@@ -1,13 +1,14 @@
 #!/bin/bash
 # Verdict of the whole CI workflow, run by the `ci-ok` job of
 # .github/workflows/ci.yml. Anything not listed here as allowed fails.
-# usage: ci-ok.sh <changes-result> <code> <job-result>...
+# usage: ci-ok.sh <changes-result> <code> <ubuntu-debug> <ubuntu-release> <sanitizers> <macos>
 set -uo pipefail
 
 echo "ci-ok: changes='${1-}' code='${2-}' jobs='${*:3}'"
 fail() { echo "ci-ok: FAIL: $*"; exit 1; }
 
-[ $# -ge 3 ] || fail "missing arguments"
+# One result per build job of ci.yml; architecture/ci_ok compares the count.
+[ $# -eq 6 ] || fail "expected 6 arguments, got $#"
 [ "$1" = success ] || fail "changes did not succeed"
 code="$2"; shift 2
 case "$code" in true|false) ;; *) fail "code is neither true nor false" ;; esac
