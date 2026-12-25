@@ -1,3 +1,13 @@
+---
+paths:
+  - "src/**"
+  - "include/**"
+  - "examples/**"
+  - "tests/**"
+  - "cmake/**"
+  - "**/CMakeLists.txt"
+---
+
 # Core Rules
 
 Portable, OS-independent, GPU-independent. No SDK/OS headers, no globals, explicit ownership.

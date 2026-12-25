@@ -48,13 +48,25 @@ Load only:
 
 **Do NOT load unrelated docs** — narrow context is a feature.
 
-## Escalation Rules
+## Decision Ladder
 
-Raise immediately when:
-- **Architecture ambiguity** (2+ valid designs) → `architect`
-- **GPU abstraction gap** (can't fit contract) → `gpu-architect`
-- **Specification ambiguity** (contract unclear) → `spec-writer`
-- **Task decomposition unclear** (how to slice) → `task-planner`
+Agents decide. First check step 4: a case on that list goes to the owner before anyone acts on it, however reversible or obvious it looks. Everything else starts at step 1; climb one step only when the step before did not settle it:
+
+1. **Investigate**: spec rule, ADR, source, tests, git history, upstream docs. Most questions end here.
+2. **Decide and record**: several valid options and the choice can be undone in a later PR → take the simplest one that meets the spec, and write `Ruling: <decision> — <why> — <cost if wrong>` in the report and commit body.
+3. **Ask a specialist agent**, not the owner. An agent returns `NEEDS_CONTEXT` naming the specialist; the orchestrator dispatches it and passes the answer back.
+   - two or more designs that change a subsystem boundary or public API → `architect`
+   - GPU contract cannot express it → `gpu-architect`
+   - spec contradicts itself or is silent on observable behavior → `spec-writer`
+   - task too big or wrongly sliced → `task-planner`
+4. **Ask the owner** only for:
+   - merging a PR;
+   - changing a Core Invariant or reversing an accepted ADR;
+   - a new third-party dependency, a cost, credentials or a licence;
+   - deleting work or data that git cannot restore;
+   - a goal that no available evidence settles, where a wrong guess wastes the task.
+
+Ask once, with a recommendation, and continue with other unblocked work meanwhile. Never ask "should I continue?". The ladder never overrides a permission prompt or a denied action.
 
 ## Workflow Stages
 
@@ -67,17 +79,34 @@ Independent tasks run in parallel (one agent per task, each in its own worktree)
 
 ## Effort & Tokens
 
-- **Models**: implementers (`*-engineer`, `test-engineer`) use Sonnet. Design, specs and review (`architect`, `gpu-architect`, `spec-writer`, `task-planner`, `reviewer`) use Opus. Mechanical audits (`dependency-auditor`) use Haiku. First-pass correctness costs less than fix rounds.
-- **Per-task budget**: ~100k tokens for an implementation task, ~40k for a review. Past that, stop and report what is left; usually the task needs splitting.
+- **Models**: set in each agent's frontmatter, with `effort`; never rely on the session's model.
+
+  | Work | Model | Effort |
+  |---|---|---|
+  | Architecture, GPU contract | Opus | high |
+  | Specs, planning, review | Opus | medium |
+  | Implementation, tests, build | Sonnet | medium |
+  | Mechanical audit | Haiku | low |
+  | Orchestrating `/next-task` | Sonnet is enough | medium |
+
+- **Stuck tasks**: after two failed fix rounds, start a fresh agent of the same type with `model: opus` on the Agent call. Use `fable` only when Opus also failed and the owner agrees.
+- **Tools**: every agent lists its `tools`. Without a list it inherits every connected tool and pays for them on each step (issue #74).
+- **Per-task budget**: ~100k tokens for an implementation task, ~40k for a review. Past that, commit, stop and return `BLOCKED` with what is left; usually the task needs splitting.
 - **Delivery**: every agent follows `rules/delivery.md` (git, verification, output budget, report format). Briefs add only what is task-specific.
 - **Large files**: read by rule ID, section or line range; never load full diffs, logs or whole specs. Specs: `tools/factory toc <spec>` then `tools/factory rule <ID>…`; read a whole spec only when the task is a spec review.
 
 ## Orchestrator
 
 The main session is the most expensive context: every step re-reads its whole history. Measured: one session ran 3 days and about 20 PRs at a median 0.5M tokens per step, more than all its subagents together.
-- **Delegate, don't do.** No code edits, builds or test runs here. Review fixes go back to the implementer (`SendMessage`), not into the orchestrator's hands. Allowed here: git/gh plumbing, `tools/factory pr-wait`, merges.
+- **Delegate, don't do.** No code edits, builds or test runs here. Review fixes go back to the implementer (`SendMessage`), not into the orchestrator's hands. Allowed here: git/gh plumbing, `tools/factory pr-wait`, merges the owner asked for.
+- **Parallel**: dispatch independent tasks (no shared files, no "blocked by") in one message, at most 3 implementers. One task needs one implementer: do not split it across agents, because coordination costs more than it saves.
 - **Keep the session short.** State lives in GitHub issues and PRs, so a restart loses nothing. Start a new session (or `/compact`) after each milestone or every 3–4 merged PRs, and whenever context passes ~200k.
 - **Briefs**: the issue number plus only what the issue does not already say; agents read it with `tools/factory issue <n>`.
+- **Workflow**: `/next-task` runs issues from selection to a reviewed, green PR.
+
+## Compact Instructions
+
+Keep: open issue and PR numbers with their state, branch names, agent names still in use, rulings, and questions waiting for the owner. Drop: tool output, diffs, file contents, finished tasks.
 
 ## Git Workflow
 

@@ -3,7 +3,7 @@
 How every implementation, test, build, spec and architecture agent works and reports. The orchestrator's brief adds only what is specific to the task.
 
 ## Git
-- Branch from current `main`: `task/NNN-short-name` (NNN = issue), or `chore/short-name`.
+- Agents with `isolation: worktree` start in their own worktree; the others never switch the branch of the main checkout. Branch from current `main` (`git fetch`, then `git switch -c <branch> origin/main`), or switch to the branch the brief names: `task/NNN-short-name` (NNN = issue), or `chore/short-name`.
 - Commit body ends with `Closes #NNN` (first commit) or `Refs #NNN` (follow-ups), then `Co-Authored-By: Claude <your actual model> <noreply@anthropic.com>`.
 - Never push, open a PR, or comment on GitHub. The orchestrator does that.
 - Never revert with `git checkout`/`git restore` while you have uncommitted work: back up the file and restore the copy, or use `tools/factory prove`.
@@ -19,12 +19,19 @@ How every implementation, test, build, spec and architecture agent works and rep
 - Read specs by rule ID or section, not end to end, unless the task is a spec review: `tools/factory toc <spec>`, then `tools/factory rule <ID>…`.
 
 ## Report (final message, in this order)
+0. Status, alone on the first line:
+   - `DONE`: every acceptance criterion met and verified.
+   - `DONE_WITH_CONCERNS`: done, but something needs a look; say what.
+   - `NEEDS_CONTEXT`: one precise question, what you already checked, your recommendation, and which specialist can answer.
+   - `BLOCKED`: cannot be done as written; the evidence, and what would unblock it.
 1. Branch and commit hash.
 2. Files changed, one line each.
 3. Test results: Debug and Release counts, warnings.
 4. Proofs: each injection and the failure it produced.
 5. Not verified, and why.
-6. Open questions or deviations from the brief.
+6. Rulings and deviations from the brief.
 
-## Escalate, don't guess
-If the spec, ADR or brief is ambiguous or cannot be met, stop and report it (CLAUDE.md § Escalation Rules). Never redesign silently.
+## Decide, then record
+Follow CLAUDE.md § Decision Ladder: investigate, then decide what is reversible and record it as a `Ruling:`. Do not stop for a choice you can make. Finish and commit everything the open question does not touch before returning `NEEDS_CONTEXT` or `BLOCKED`.
+
+A ruling never changes a spec, ADR, public API or subsystem boundary, and never weakens a test or check. Those go to the specialist, who commits them on a separate branch, `task/NNN-short-name-spec`; merge that branch into the task branch when the orchestrator names it.
