@@ -396,7 +396,7 @@ static long capture_end(Capture *c, char *first, int first_size) {
     while (disallowed >= 0 && fgets(line, (int)sizeof line, c->sink) != NULL) {
         if (!capture_line_allowed(line)) {
             if (disallowed == 0) {
-                (void)snprintf(first, (size_t)first_size, "%s", line);
+                (void)snprintf(first, (size_t)first_size, "%.*s", first_size - 1, line);
             }
             disallowed++;
         }
