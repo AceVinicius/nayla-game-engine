@@ -45,3 +45,9 @@ if(UNIX AND NAYLA_BASH AND NAYLA_JQ)
   add_test(NAME architecture/factory_pr
     COMMAND "${NAYLA_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/factory_pr.sh")
 endif()
+
+# The CI gate script and its wiring in ci.yml; Unix hosts with bash.
+if(UNIX AND NAYLA_BASH)
+  add_test(NAME architecture/ci_ok
+    COMMAND "${NAYLA_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/ci_ok.sh")
+endif()

@@ -9,7 +9,8 @@ PROJECT_DIR="${FACTORY_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 BUILD_DEBUG="$PROJECT_DIR/cmake-build-debug"
 BUILD_RELEASE="$PROJECT_DIR/cmake-build-release"
 BUILD_SANITIZE="$PROJECT_DIR/cmake-build-sanitize"
-# Debug with ASan and UBSan. Keep equal to the `sanitizers` job in .github/workflows/ci.yml.
+# Debug with ASan and UBSan. ci.yml's `macos` job builds with these through this
+# script; keep the Ubuntu `sanitizers` job there equal to them.
 SANITIZE_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
 REPO="${FACTORY_REPO:-AceVinicius/nayla-game-engine}"
 
