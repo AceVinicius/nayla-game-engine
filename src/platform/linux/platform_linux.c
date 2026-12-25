@@ -42,8 +42,10 @@ void platform_linux_request_close(PlatformWindow *window) {
         return;
     }
     window->should_close = true;
-    platform_queue_push(&window->platform->queue, window->platform->logger, window,
-                        PLATFORM_EVENT_WINDOW_CLOSE_REQUESTED, 0, 0);
+    if (!window->creating) {   /* creation queues no event (PLATFORM-041); the flag keeps the request */
+        platform_queue_push(&window->platform->queue, window->platform->logger, window,
+                            PLATFORM_EVENT_WINDOW_CLOSE_REQUESTED, 0, 0);
+    }
 }
 
 void platform_linux_enter_lost(Platform *platform, const char *detail) {
@@ -80,6 +82,9 @@ void platform_loss_move(PlatformLoss *to, const PlatformLoss *from) {
 }
 
 bool platform_linux_check_lost(Platform *platform) {
+    if (!platform->lost && platform->ops->poll_lost) {
+        platform->ops->poll_lost(platform);
+    }
     if (!platform->lost && atomic_load(&platform->loss.lost)) {
         char detail[64];
         (void)snprintf(detail, sizeof detail, "I/O error, errno %d", atomic_load(&platform->loss.error));

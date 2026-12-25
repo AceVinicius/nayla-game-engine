@@ -83,6 +83,9 @@ struct PlatformOps {
     EngineResult (*get_native)(const PlatformWindow *window, PlatformNativeWindow *out_native);
     void (*pump)(Platform *platform);
     void (*wait)(Platform *platform, uint64_t timeout_ns);
+    /* NULL when every loss reaches `loss`. Otherwise enters the lost state if
+     * the library has recorded one itself; no I/O. */
+    void (*poll_lost)(Platform *platform);
 };
 
 extern const PlatformOps platform_x11_ops;
@@ -93,7 +96,8 @@ extern const PlatformOps platform_wayland_ops;
  * unless the window is still being created (PLATFORM-041). */
 void platform_linux_set_window_state(PlatformWindow *window, uint32_t width, uint32_t height, bool minimized);
 
-/* PLATFORM-043: sets the sticky flag; queues CLOSE_REQUESTED the first time only. */
+/* PLATFORM-043: sets the sticky flag; queues CLOSE_REQUESTED the first time only,
+ * and never for a window still being created (PLATFORM-041). */
 void platform_linux_request_close(PlatformWindow *window);
 
 /* PLATFORM-056: the poll() timeout for `timeout_ns`, rounded up to whole

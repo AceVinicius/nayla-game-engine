@@ -213,6 +213,17 @@ static bool wayland_check_dispatch(WaylandPlatform *wl, int result) {
     return true;
 }
 
+/* Flushes and checks the result: an EPIPE here leaves the display error unset
+ * ([3]). Returns whether the Platform is now lost. */
+static bool wayland_flush(WaylandPlatform *wl) {
+    return wayland_check_dispatch(wl, wl_display_flush(wl->display) < 0 ? -errno : 0);
+}
+
+/* A presentation thread can set the display error between two pumps. */
+static void wayland_poll_lost(Platform *platform) {
+    (void)wayland_check_dispatch((WaylandPlatform *)platform, 0);
+}
+
 /* Waits for the server to process everything sent so far, bounded by `deadline`
  * (a roundtrip with no bound would hang on a compositor that never answers).
  * The callback is destroyed by its done event, or here when it never comes. */
@@ -741,21 +752,25 @@ static EngineResult wayland_window_open(PlatformWindow *base, const PlatformWind
             lost = wayland_check_dispatch(wl, libdecor_dispatch(wl->decor, platform_linux_timeout_ms(deadline - now)));
         }
         if (lost || (!window->configured && platform_time_now_ns() >= deadline)) {
-            ENGINE_LOG_ERROR(base->platform->logger, "Platform",
-                             "platform_window_create: the window was not configured in time or the connection was lost");
-            wayland_window_release(window);
-            return ENGINE_RESULT_NOT_SUPPORTED;
+            goto fail;
         }
     }
-    (void)wl_display_flush(wl->display);
+    if (wayland_flush(wl)) {   /* the placeholder commit was not delivered */
+        goto fail;
+    }
     return ENGINE_RESULT_SUCCESS;
+fail:
+    ENGINE_LOG_ERROR(base->platform->logger, "Platform",
+                     "platform_window_create: the window was not configured in time or the connection was lost");
+    wayland_window_release(window);
+    return ENGINE_RESULT_NOT_SUPPORTED;
 }
 
 static void wayland_window_close(PlatformWindow *base) {
     WaylandPlatform *wl = (WaylandPlatform *)base->platform;
     wayland_window_release((WaylandWindow *)base);
     if (!wl->base.lost) {
-        (void)wl_display_flush(wl->display);
+        (void)wayland_flush(wl);   /* a loss found here still closes the other windows */
     }
 }
 
@@ -811,4 +826,5 @@ const PlatformOps platform_wayland_ops = {
     .get_native = wayland_get_native,
     .pump = wayland_pump,
     .wait = wayland_wait,
+    .poll_lost = wayland_poll_lost,
 };
