@@ -398,3 +398,5 @@ const PlatformOps platform_x11_ops = {
     .pump = x11_pump,
     .wait = x11_wait,
 };
+
+#error "issue 87 A6 probe"
