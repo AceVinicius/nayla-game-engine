@@ -128,6 +128,7 @@ jobs:
         run: >
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
           -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
           -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
 
       - name: Build
@@ -143,3 +144,12 @@ jobs:
         run: |
           ctest --test-dir build -R contract/platform_window -V
           ctest --test-dir build --output-on-failure
+          # Back-to-back connections to one display must keep working (#82).
+          ctest --test-dir build -R contract/platform_window --repeat until-fail:50 --output-on-failure
+
+      # Static analysis of the engine sources, Linux backend included. It shares
+      # this job because it needs a finished build (the generated Wayland headers).
+      # clang-tidy ships with the runner image; checks are listed in .clang-tidy.
+      - name: clang-tidy
+        if: needs.changes.outputs.code == 'true'
+        run: tools/ci/clang-tidy.sh build
