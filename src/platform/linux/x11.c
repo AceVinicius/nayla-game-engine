@@ -287,17 +287,6 @@ static EngineResult x11_window_open(PlatformWindow *base, const PlatformWindowDe
     Display *display = x11->display;
     int screen = DefaultScreen(display);
 
-    /* X11 encodes window sizes in 16 bits: 65536 would wrap to 0 and the server's
-     * BadValue would reach Xlib's default error handler, which exits. A backend
-     * limit is an OS failure, so NOT_SUPPORTED (PLATFORM-034, -041), checked
-     * before any request. */
-    if (desc->width > UINT16_MAX || desc->height > UINT16_MAX) {
-        ENGINE_LOG_ERROR(base->platform->logger, "Platform",
-                         "platform_window_create: %ux%u exceeds the X11 limit of %u per axis",
-                         (unsigned)desc->width, (unsigned)desc->height, (unsigned)UINT16_MAX);
-        return ENGINE_RESULT_NOT_SUPPORTED;
-    }
-
     /* Logical units are pixels on X11 (PLATFORM-042). */
     window->width = desc->width;
     window->height = desc->height;
@@ -381,6 +370,9 @@ const PlatformOps platform_x11_ops = {
     .name = "X11",
     .platform_size = sizeof(X11Platform),
     .window_size = sizeof(X11Window),
+    /* X11 encodes window sizes in 16 bits: 65536 would wrap to 0 and the server's
+     * BadValue would reach Xlib's default error handler, which exits. */
+    .max_window_size = UINT16_MAX,
     .connect = x11_connect,
     .disconnect = x11_disconnect,
     .adopt = x11_adopt,

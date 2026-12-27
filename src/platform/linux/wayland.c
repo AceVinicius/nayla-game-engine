@@ -705,13 +705,6 @@ static EngineResult wayland_window_open(PlatformWindow *base, const PlatformWind
     WaylandWindow *window = (WaylandWindow *)base;
     WaylandPlatform *wl = (WaylandPlatform *)base->platform;
 
-    /* Wayland sizes are int32_t. A backend limit is an OS failure (PLATFORM-034, -041). */
-    if (desc->width > INT32_MAX || desc->height > INT32_MAX) {
-        ENGINE_LOG_ERROR(base->platform->logger, "Platform",
-                         "platform_window_create: %ux%u exceeds the Wayland limit of %u per axis",
-                         (unsigned)desc->width, (unsigned)desc->height, (unsigned)INT32_MAX);
-        return ENGINE_RESULT_NOT_SUPPORTED;
-    }
     window->logical_width = (int32_t)desc->width;   /* requests are logical (PLATFORM-042) */
     window->logical_height = (int32_t)desc->height;
 
@@ -817,6 +810,7 @@ const PlatformOps platform_wayland_ops = {
     .name = "Wayland",
     .platform_size = sizeof(WaylandPlatform),
     .window_size = sizeof(WaylandWindow),
+    .max_window_size = INT32_MAX,       /* Wayland sizes are int32_t */
     .connect = wayland_connect,
     .disconnect = wayland_disconnect,
     .adopt = wayland_adopt,
