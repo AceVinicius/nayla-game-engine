@@ -263,25 +263,29 @@ static int test_init_probes_before_allocating(void) {
     return 0;
 }
 
-/* Each desc must be refused with NOT_SUPPORTED and create nothing. */
+/* Each desc must be refused with NOT_SUPPORTED and create nothing. The
+ * allocator always fails, so a refusal that comes after an allocation reports
+ * OUT_OF_MEMORY instead (PLATFORM-041 precedence). */
 static int check_sizes_refused(Platform *platform, const PlatformWindowDesc *descs, size_t count) {
     char sentinel = 0;
     PlatformWindow *const poison = (PlatformWindow *)&sentinel;
     for (size_t i = 0; i < count; i++) {
+        int calls = 0;
+        EngineAllocator failing = {failing_alloc, noop_free, &calls};
         PlatformWindow *w = poison;
-        EngineResult result = platform_window_create(&w, platform, NULL, &descs[i]);
-        if (result == ENGINE_RESULT_SUCCESS) {
-            platform_window_destroy(w);   /* the check below fails; do not leak */
-        }
+        EngineResult result = platform_window_create(&w, platform, &failing, &descs[i]);
         CHECK(result == ENGINE_RESULT_NOT_SUPPORTED, "%ux%u returned %s, expected NOT_SUPPORTED",
               (unsigned)descs[i].width, (unsigned)descs[i].height, engine_result_name(result));
         CHECK(w == NULL, "%ux%u left *out_window non-NULL", (unsigned)descs[i].width, (unsigned)descs[i].height);
+        CHECK(calls == 0, "%ux%u called the allocator %d times before the refusal",
+              (unsigned)descs[i].width, (unsigned)descs[i].height, calls);
     }
     return 0;
 }
 
 /* A size the window system cannot represent is refused up front, never wrapped
- * or truncated (PLATFORM-042, edge case 22). 0x80000000 is beyond both Linux
+ * or truncated (PLATFORM-042, edge case 22), and before anything is allocated
+ * (PLATFORM-041). 0x80000000 is beyond both Linux
  * backends, so it runs on the inherited window system. 65536 is beyond X11's
  * 16-bit sizes only (Wayland can represent it), so x11 is forced for it; a
  * wrap to 0 there would kill the process through Xlib's default error handler.
@@ -295,9 +299,7 @@ static int test_oversize_window_is_refused(void) {
     const PlatformWindowDesc beyond_both[] = {{"smoke", 0x80000000u, 100, 0}, {"smoke", 100, 0x80000000u, 0}};
     int failed = check_sizes_refused(platform, beyond_both, 2);
     platform_shutdown(platform);   /* before the next platform_init (PLATFORM-036) */
-    if (failed) {
-        return failed;
-    }
+    /* No early return on failure: the X11 limit below is reported on its own. */
 
     const char *saved_system = getenv("NAYLA_LINUX_WINDOW_SYSTEM");
     char *system_copy = saved_system ? strdup(saved_system) : NULL;
@@ -308,11 +310,11 @@ static int test_oversize_window_is_refused(void) {
     free(system_copy);
     if (init == ENGINE_RESULT_NOT_SUPPORTED) {
         fprintf(stderr, "skip: no X server reachable; 65536 window size not exercised\n");
-        return 0;
+        return failed;
     }
     CHECK(init == ENGINE_RESULT_SUCCESS, "platform_init returned %s", engine_result_name(init));
     const PlatformWindowDesc beyond_x11[] = {{"smoke", 65536u, 100, 0}, {"smoke", 100, 65536u, 0}};
-    failed = check_sizes_refused(platform, beyond_x11, 2);
+    failed |= check_sizes_refused(platform, beyond_x11, 2);
     platform_shutdown(platform);
     return failed;
 }
