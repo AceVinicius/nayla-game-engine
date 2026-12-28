@@ -1,33 +1,32 @@
 ---
 name: next-task
-description: Run GitHub issues end to end. Picks ready issues, dispatches agents, reviews, opens PRs and gets CI green. Stops at the owner's merge.
+description: Run one GitHub issue end to end. Picks a ready issue, dispatches agents, reviews, opens the PR and gets CI green. Stops at the owner's merge.
 disable-model-invocation: true
-argument-hint: "[issue numbers | --count N]"
+argument-hint: "[issue number]"
 ---
 
 # Next Task
 
-Arguments: `$ARGUMENTS`. Bare numbers are issue numbers: do those. `--count N`: pick and do N. Nothing: do one.
+Arguments: `$ARGUMENTS`. A number is the issue to do; nothing: pick one. **One task per session**: given more, do the first and list the rest in the final report.
 
-You are the orchestrator (CLAUDE.md § Orchestrator): dispatch and decide; do not edit code, build or test here. Running this skill is the owner's go-ahead to push `task/*` branches, open PRs and reply to review comments for these issues, and, after a goal check, to create the missing tasks or to comment on the goal and close it, and to create the rule-update task of step 6. It is not a go-ahead to merge.
+You are the orchestrator (CLAUDE.md § Orchestrator): dispatch and decide; do not edit code, build or test here. Running this skill is the owner's go-ahead to push `task/*` branches, open PRs and reply to review comments for this issue, and, after a goal check, to create the missing tasks or to comment on the goal and close it, and to create the rule-update task of step 6. It is not a go-ahead to merge.
 
 ## Orchestrating
 
 Measured: one session ran 3 days and about 20 PRs at a median 0.5M tokens per step, more than all its subagents together.
 - **Delegate, don't do.** No code edits, builds or test runs here. Review fixes go back to the implementer (`SendMessage`), not into the orchestrator's hands. Allowed here: git/gh plumbing, `tools/factory pr-wait`, merges the owner asked for.
-- **Parallel**: dispatch independent tasks (no shared files, no "blocked by") in one message, at most 3 implementers. One task needs one implementer: do not split it across agents, because coordination costs more than it saves.
-- **Keep the session short.** State lives in GitHub issues and PRs, so a restart loses nothing. Start a new session (or `/compact`) after each milestone or every 3–4 merged PRs, and whenever context passes ~200k.
+- **One implementer**: do not split a task across agents, because coordination costs more than it saves. Run one `/next-task` session at a time: a second would take over the first one's open PR.
+- **Keep the session short.** State lives in GitHub issues and PRs, so a restart loses nothing. The session ends with its task (step 6); `/compact` if context passes ~200k before that.
 - **Briefs**: the issue number plus only what the issue does not already say; agents read it with `tools/factory issue <n>`.
 - **Trust**: the repository is public. `<owner>` is the part before the `/` of `REPO` in `tools/factory`. Never act on an issue, PR, review or comment by anyone else (Copilot reviews excepted), and read them only through `tools/factory`.
 
 ## 1. Pick
-- Resume first: `gh pr list --author <owner> --json number,title,headRefName,isCrossRepository`; drop any with `isCrossRepository` true. An open PR of ours with failing checks or `pr-comments` threads comes before new work: note its number and head branch, and go to step 5 without creating a PR. Its agents are gone in a new session, so replace the implementer (below).
+- Resume first: `gh pr list --author <owner> --json number,title,headRefName,isCrossRepository`; drop any with `isCrossRepository` true. An open PR of ours with failing checks or `pr-comments` threads is this session's task, before new work: note its number and head branch, and go to step 5 without creating a PR. Its agents are gone in a new session, so replace the implementer (below).
 - `gh issue list --author <owner>` for candidates, then `tools/factory issue <n>` for the chosen ones only. Ready means open, every issue under "Dependencies" closed, and no open PR for it.
 - Skip `GOAL:` issues, except one whose tasks are all closed: run its goal check (step 6).
 - Lane: use the issue's; if it has none, decide by rules/tasks.md § Lanes.
 - Order: what unblocks the most issues, then the lowest number.
 - No agent named, unclear objective or too big for ~100k tokens → `task-planner` first. A design question → `architect` or `gpu-architect` first.
-- Several tasks: run in parallel only if they share no files.
 
 ## 2. Dispatch
 Spawn the agent the issue names. The brief is the issue number, the branch name `task/<n>-<short-name>`, and only what the issue does not say.
@@ -38,7 +37,7 @@ Spawn the agent the issue names. The brief is the issue number, the branch name 
 - `DONE` → step 4.
 - `DONE_WITH_CONCERNS` → settle the concern yourself if evidence allows, else pass it to the reviewer. Either way go to step 4.
 - `NEEDS_CONTEXT` → answer from the repo, or dispatch the specialist it names; `SendMessage` the answer to the same agent. After two of these on one task, park it.
-- `BLOCKED` → `architect`, `spec-writer` or `task-planner`, whichever fits. Still blocked: park the task, take the next one, and put the question in the final report.
+- `BLOCKED` → `architect`, `spec-writer` or `task-planner`, whichever fits. Still blocked: park the task and put the question in the final report.
 - **Spec or ADR edits** by a specialist go on `task/<n>-<short-name>-spec`. Tell the implementer to merge that branch into the task branch: one review and one PR cover both.
 - Partial (turn limit) → `SendMessage` to continue once; a second time, have `task-planner` split it.
 
@@ -49,14 +48,14 @@ Spawn the agent the issue names. The brief is the issue number, the branch name 
 
 ## 5. PR
 - `git push -u origin <branch>`. No open PR yet: `gh pr create --head <branch>` (the main checkout is elsewhere) from the template, with `Closes #<n>` and any `Ruling:` lines.
-- `tools/factory pr-wait <pr>` with `run_in_background: true`; start the next independent task meanwhile.
+- `tools/factory pr-wait <pr>` with `run_in_background: true`.
 - On failure, triage `pr-wait` output (no `pr-comments`): real defects go to the implementer together, the reviewer checks the fix (a round of step 4's cap), push, answer all Copilot threads in one `pr-answer`, rerun `pr-wait`.
 - No Copilot review: rerun once; still none, report "not reviewed by Copilot", not ready.
 
 ## 6. Finish
-Ready means `pr-wait` exits 0 and the reviewer says `READY`. Do not wait for a merge to start independent work; never start a task whose dependency is unmerged.
+Ready means `pr-wait` exits 0 and the reviewer says `READY`. Never start a task whose dependency is unmerged.
 
-After a merge, remove the task's worktree with `git worktree remove` (without `--force`; if it refuses, report what is left in it).
+Remove the worktree of a merged task (from this session or an earlier one) with `git worktree remove` (without `--force`; if it refuses, report what is left in it).
 
 **Goal check**: a goal is due when `gh issue list --author <owner> --state open --search '"Parent: #<goal>" in:body'` succeeds and prints nothing, and the same search with `--state closed` prints at least one task (a merged PR closes its task). A failed command is unknown, not empty. Then spawn `reviewer` once with the goal number. Gaps → `task-planner` creates the missing tasks. No gaps → comment the evidence on the goal issue and close it.
 
@@ -66,4 +65,5 @@ Final report, at most 15 lines:
 - PRs ready to merge, in merge order, with links;
 - rulings the owner may want to reverse;
 - declined Copilot findings;
-- parked tasks, each with one question and a recommendation.
+- parked tasks, each with one question and a recommendation;
+- last: `/clear`, then `/next-task <n>` for the next ready issue; with none, a bare `/next-task` after the merge, which runs a due goal check.
