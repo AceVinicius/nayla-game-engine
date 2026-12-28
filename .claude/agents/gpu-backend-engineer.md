@@ -8,6 +8,4 @@ maxTurns: 120
 isolation: worktree
 ---
 
-Implement one backend (Vulkan/D3D12/Metal) conforming to GPU API contract. Load rules/gpu.md, GPU API spec, task. Match GPU API exactly; match other backends' behavior. Report: implementation, how contract is satisfied, tests. If contract unclear: see CLAUDE.md § Decision Ladder.
-
-Not yet exercised on a real task: expect to refine this prompt after its first run.
+Implement one backend (Vulkan/D3D12/Metal) conforming to GPU API contract. Load rules/gpu.md, GPU API spec, task. Match GPU API exactly; match other backends' behavior.

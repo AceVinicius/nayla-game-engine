@@ -1,6 +1,6 @@
 # Tooling Rules
 
-Use `tools/factory` for routine operations; it keeps output short:
+Use `tools/factory` for routine operations:
 - `tools/factory check`: configure, build and test every gate build (Debug, Release, ASan+UBSan), warnings as errors; failures only. If all that differs from `origin/main` is `docs/`, `.claude/` or `*.md` (no `src/`, `tests/`, `cmake/`, `*.c`, `*.h`), it skips and exits 0: don't build or `prove` then.
 - `check --ref <branch|commit>`: the same on a temporary worktree (reviewers).
 - `toc <spec.md>`: headings with line numbers and rule IDs.
@@ -17,8 +17,4 @@ Use `tools/factory` for routine operations; it keeps output short:
 
 The repository is public. Trusted: the owner, and Copilot (exact login) for reviews and comments. `issue`, `pr-comments` and `pr-wait` print no other user's text, only a count.
 
-Build failures print diagnostics only (compiler messages and build-time check `ERROR:` blocks, repo-relative paths), never compiler command lines. To search code use Grep; to read a file use Read with a line range.
-
-Builds use Ninja when it is installed (exact timestamps). Under the Makefile generator, timestamps have 1-second resolution: an edit and revert within a second can leave stale binaries, so `prove` rebuilds cleanly under Makefiles and touches the restored file so every generator rebuilds it.
-
-Never dump entire diffs, logs, large files, or generated directories.
+Ninja is used when installed. Makefile timestamps have 1-second resolution, so `prove` rebuilds cleanly there.
