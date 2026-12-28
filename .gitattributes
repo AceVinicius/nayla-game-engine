@@ -1,3 +1,2 @@
 # LF on every checkout (#98): CRLF breaks the shell scripts and can stop the
 # patterns in cmake/forbidden-*.txt from matching.
-* text=auto eol=lf
