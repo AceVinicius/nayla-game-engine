@@ -106,6 +106,8 @@ Five codes. Each one is required by something already shipped or already normati
 
 > **Note (`platform.md` PLATFORM-034, issue #18).** The Platform API also returns `ENGINE_RESULT_NOT_SUPPORTED` for any OS-call failure, which widens the meaning above: such a failure may be an environment or backend fault rather than an unavailable capability. No code or value changes. Whether to add a dedicated code (the deferred `_PLATFORM` below) is tracked in issue #18.
 
+> **Note (`gpu.md` GPU-011).** The GPU API widens three meanings, for its own functions only. `NOT_SUPPORTED` also covers a lost device, a lost surface and a driver failure. `OUT_OF_MEMORY` also covers memory exhaustion that the driver reports. `INVALID_STATE` also covers a driver failure inside `gpu_instance_create` that is not "no adapter" (GPU-021). No code or value changes, and the `_GPU` code below stays deferred.
+
 ### Explicitly deferred, with reasons
 
 - **`ENGINE_RESULT_ALREADY_SHUTDOWN` — rejected, cannot be implemented honestly.** `engine_shutdown` frees the handle (`engine.c:47`); any later call through that pointer is a use-after-free, i.e. undefined behaviour, and the engine cannot reliably detect it. Defining a code for a condition no implementation can detect would document a guarantee that does not exist. "Already shut down" is a caller contract (CORE-RESULT-012), not a return value. A debug-build poison-and-detect scheme could change this later; it does not exist today.
