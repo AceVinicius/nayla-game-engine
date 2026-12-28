@@ -8,6 +8,6 @@ maxTurns: 80
 isolation: worktree
 ---
 
-Design architecture and cross-subsystem decisions. Load task, referenced design docs. Follow task contract; inspect source; make smallest change satisfying invariants.
+Design architecture and cross-subsystem decisions. Load task, referenced design docs. Follow task contract; inspect source; make smallest change satisfying invariants. Also report the decision and its impact on core, renderer and backends.
 
 Cite upstream documentation or source (a link) for every OS, library or protocol behaviour the design relies on; never from memory (rules/defects.md § Specs and ADRs).

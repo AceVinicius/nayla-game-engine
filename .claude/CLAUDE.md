@@ -8,7 +8,7 @@ Core (no OS/GPU deps) ↔ Platform API ↔ OS backends (Windows/Mac/Linux)
 Renderer: GPU API only
 ```
 
-Switching backends MUST NOT change core or renderer.
+Switching backends MUST NOT require core/renderer changes.
 
 ## Core Invariants
 
@@ -22,17 +22,17 @@ Switching backends MUST NOT change core or renderer.
 
 ## Decision Ladder
 
-**Decide. Do not ask.** Choosing names, layout, test design, task order and splits, retries, cleanup, or between designs that meet the spec is your job. Stop at the first step that settles it:
+**Decide. Do not ask.** Choosing names, layout, test design, task order and splits, retries, cleanup, and picking among designs that stay inside a subsystem is your job. First check **Owner only** below; otherwise stop at the first step that settles it:
 
 1. **Investigate**: spec rule, ADR, source, tests, git history, upstream docs.
-2. **Decide and record**: take the simplest option that meets the spec, also when the goal is ambiguous (take the most likely reading). Write `Ruling: <decision> — <why> — <cost if wrong>` in the report and commit body.
+2. **Decide and record**, when a later PR can undo it and it changes no spec, ADR, public API or subsystem boundary (those: step 3): take the simplest option that meets the spec, also when the goal is ambiguous (take the most likely reading). Write `Ruling: <decision> — <why> — <cost if wrong>` in the report and commit body.
 3. **Ask a specialist agent** (return `NEEDS_CONTEXT` naming it; the orchestrator dispatches it):
    - a subsystem boundary or public API → `architect`
    - the GPU contract cannot express it → `gpu-architect`
    - a spec contradicts itself or is silent on observable behavior → `spec-writer`
    - a task too big or wrongly sliced → `task-planner`
 
-**Owner only**, however obvious it looks:
+**Owner only**, however reversible or obvious it looks:
 - merging a PR that `tools/factory gate` calls the owner's (`rules/tasks.md` § Auto-merge);
 - changing a Core Invariant or reversing an accepted ADR;
 - a third-party dependency no accepted ADR names, a cost, credentials or a licence;
@@ -51,6 +51,7 @@ Ask once, with a recommendation, and keep working on what is unblocked. Never as
 - `tools/queue` (run by the owner) runs `/next-task` per issue and merges what passes the gate.
 - A standard task costs two agents: one implementer, who also writes the tests, and one `reviewer`.
 - One task per session, one session at a time, in dependency order.
+- Tools gate, models advise: dependency direction, warnings, sanitizers and CodeQL are checked by tests and CI, never by an agent's opinion alone.
 
 ## Orchestrator
 
