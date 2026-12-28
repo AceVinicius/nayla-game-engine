@@ -50,7 +50,8 @@ Letting the renderer link `engine_gpu`, or a GPU backend link `engine_platform`,
 
 1. **GPU tests in `tests/platform/`.** **Rejected.** That directory may include `native.h`; GPU tests must prove that the opaque `PlatformWindow *` is enough.
 2. **Skip whenever no GPU is found.** **Rejected.** A broken backend or a missing driver in CI would pass as a skip.
-3. **A separate `tests/gpu/`, skipping only on a declaration.** **Chosen.**
+3. **Skip on a declaration plus `NOT_SUPPORTED` from instance creation**, as PLATFORM-101 does for `platform_init`. **Rejected.** That result also covers a refused or broken driver, which would then skip.
+4. **A separate `tests/gpu/`, skipping only on a declaration and a verified absence.** **Chosen.**
 
 ## Decision
 
@@ -76,7 +77,11 @@ Letting the renderer link `engine_gpu`, or a GPU backend link `engine_platform`,
 5. **Tests.**
    - Tests that need a GPU live in `tests/gpu/`. They may link `engine_gpu` and `engine_platform`, and they never include `native.h` (PLAT-INV-2 already forbids it there).
    - They are registered only when a real backend is selected, so a `none` build has nothing to skip.
-   - A GPU test exits with CTest's [skip code](https://cmake.org/cmake/help/v4.3/prop_test/SKIP_RETURN_CODE.html) (77), printing the reason, only when no adapter is available (instance creation returns `NOT_SUPPORTED`, or enumeration finds none) **and** `NAYLA_TEST_NO_GPU` is `1`. Without the declaration a missing adapter is a FAIL. The declaration excuses nothing else: an adapter the backend refuses, a lost device or, in Debug, a missing validation layer still fails, and with an adapter present the test runs. CI never declares it.
+   - A GPU test exits with CTest's [skip code](https://cmake.org/cmake/help/v4.3/prop_test/SKIP_RETURN_CODE.html) (77), printing the reason, only when the adapter is verified absent **and** `NAYLA_TEST_NO_GPU` is `1`. Without the declaration an absent adapter is a FAIL. With an adapter present the test runs, declared or not. CI never declares it.
+   - **Verified absent** means, through the public GPU API alone: instance creation returned `SUCCESS`, and adapter enumeration on that instance returned `SUCCESS` with a count of zero. For this to hold, `gpu.md` (#102) must require that enumeration lists every adapter the backend's API reports, including one that device creation would refuse, and that a failed enumeration returns an error, never a count of zero.
+   - Everything else fails, declared or not: instance creation or enumeration returning any error, an adapter the backend refuses, a lost device or, in Debug, a missing validation layer.
+   - *Why `NOT_SUPPORTED` from instance creation is not absence:* Vulkan 1.0 implementations return `VK_ERROR_INCOMPATIBLE_DRIVER` [for a newer requested version](https://docs.vulkan.org/refpages/latest/refpages/source/VkApplicationInfo.html), and the loader returns it when the only installed drivers [need the portability opt-in](https://github.com/KhronosGroup/Vulkan-Loader/blob/v1.4.372/loader/trampoline.c#L685-L712), or [fail to load](https://github.com/KhronosGroup/Vulkan-Loader/blob/v1.4.372/loader/loader.c#L3658-L3666). The backend cannot tell these from "no driver" by the result.
+   - *Known limit:* when several drivers are installed, the loader [skips one that fails](https://github.com/KhronosGroup/Vulkan-Loader/blob/v1.4.372/loader/loader.c#L5475-L5484) and only logs it. If the others report no device, the count is zero and a declared run skips. The public API cannot show this. It is accepted because only a person sets the declaration.
    - A GPU test that opens a window treats `platform_init` by PLATFORM-101's rule (`NAYLA_TEST_NO_DISPLAY`). The two declarations are independent.
 
 ## Consequences
@@ -84,6 +89,7 @@ Letting the renderer link `engine_gpu`, or a GPU backend link `engine_platform`,
 - The build tasks (#104, #105) and the first GPU test (#107) have no open choice left.
 - **Cost of linking:** a Vulkan build does not start on a machine without the loader library, not even to print an error of its own. On Linux with glibc, a library missing at startup [is a fatal error](https://github.com/bminor/glibc/blob/glibc-2.42/elf/dl-catch.c#L76-L90); on Windows, [the OS terminates the process](https://learn.microsoft.com/en-us/cpp/build/linking-an-executable-to-a-dll). This is accepted on Linux because the loader is [generally provided through the system package manager](https://github.com/KhronosGroup/Vulkan-Loader/blob/v1.4.372/docs/LoaderApplicationInterface.md#dynamic-linking), so a package can depend on it. The installed loader must also be new enough to export every command the backend links directly.
 - Building on Linux needs the Vulkan development package, or `NAYLA_GPU_BACKEND=none`. macOS and Windows build as before.
+- A machine with the loader but no driver cannot skip the GPU tests: instance creation returns `NOT_SUPPORTED`, so they fail even when declared. Such a machine builds with `NAYLA_GPU_BACKEND=none`, which registers no GPU test.
 - A `none` build runs, opens its window and gets `NOT_SUPPORTED` from the GPU. The application decides what to do then.
 - Changing the backend means reconfiguring. Core and renderer code do not change.
 
