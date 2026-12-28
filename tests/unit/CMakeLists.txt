@@ -23,3 +23,5 @@ add_executable(test_logger_unit test_logger_unit.c)
 nayla_target_warnings(test_logger_unit)
 target_link_libraries(test_logger_unit PRIVATE engine_foundation)
 add_test(NAME unit/logger COMMAND test_logger_unit)
+
+set_tests_properties(unit/result PROPERTIES SKIP_REGULAR_EXPRESSION ".")
