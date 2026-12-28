@@ -14,6 +14,7 @@
 uint64_t platform_time_now_ns(void) {
     /* The frequency is constant from boot, so it is read per call rather than
      * cached (PLATFORM-024). The conversion is overflow-safe (PLATFORM-022). */
+    int proof_unused;
     LARGE_INTEGER counter;
     LARGE_INTEGER frequency;
     QueryPerformanceCounter(&counter);
