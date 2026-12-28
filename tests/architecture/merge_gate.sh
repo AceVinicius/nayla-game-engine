@@ -125,7 +125,7 @@ reset; files "$(file src/foo.h)"; owned "top header" "protected path: src/foo.h"
 for p in src/new/CMakeLists.txt tests/unit/CMakeLists.txt src/core/a.c tests/unit/test_b.c; do
     reset; files "$(file "$p" added '' 0)"; alter files 'map(del(.patch))'; owned "no diff $p" "no diff to inspect"
 done
-reset; files "$(file src/core/b.c renamed '' 0 src/core/a.c)"; alter files 'map(del(.patch))'; auto "pure rename"
+reset; files "$(file src/core/b.c renamed '' 0 src/core/a.c)"; alter files 'map(del(.patch))'; owned "rename without a diff" "no diff to inspect"
 reset; alter pr '.changedFiles = 2'; owned "truncated list" "not all 2 changed files"
 
 # Only the listed line shapes register a test.
@@ -144,6 +144,11 @@ reset; alter pr '.reviews = [{author: {login: "owner"}, body: ""}] | .comments =
 auto "thread replies and bot comments do not hold"
 reset; thread false owner; owned "owner thread" "unresolved thread"
 reset; thread false copilot; auto "unanswered-by-owner thread is pr-wait's"
+reset; thread false copilot; alter threads '.data.repository.pullRequest.reviewThreads.nodes[0].comments.nodes += [{state: "SUBMITTED", author: {login: "owner"}}]'
+owned "owner reply in a thread" "unresolved thread"
+reset; thread false copilot; alter threads '.data.repository.pullRequest.reviewThreads.nodes[0].comments.pageInfo.hasNextPage = true'
+owned "cut comments" "unresolved thread"
+reset; files "$(file tests/unit/CMakeLists.txt modified '+add_test(NAME a COMMAND a CONFIGURATIONS Never)')"; owned "never-run test" "limited to a configuration"
 reset; alter threads '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage = true'; expect "cut threads" 2 "cannot read all threads" gate 5
 
 # No criteria is not "all proven".
@@ -210,6 +215,12 @@ queue "queue with auto-merge off" 0 0 no 1
 for rc in 8 9 10 12; do
     queue "queue stops on pr-wait $rc" 0 1 no 0 "$rc"
     grep -q 'session' "$FIX/out" && { echo "FAIL session after pr-wait $rc"; failures=$((failures + 1)); }
+done
+
+# Failing CI (1) and open threads (11) get exactly the fix session.
+for rc in 1 11; do
+    queue "queue fixes pr-wait $rc" 0 1 no 0 "$rc"
+    grep -q 'session' "$FIX/out" || { echo "FAIL no session after pr-wait $rc"; failures=$((failures + 1)); }
 done
 
 [ "$failures" -eq 0 ] || { echo "$failures failure(s)"; exit 1; }

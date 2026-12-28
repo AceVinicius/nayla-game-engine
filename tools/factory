@@ -488,10 +488,11 @@ classify_files() {
             if ($5 != "" && path_class($5) != class) owner("moved from " $5)
             if (file !~ /^tests\//) lines += $3
             if (class ~ /^test/ && status != "added" && status != "modified") owner("test " status ": " file)
-            if ($4 != "true" && !(status == "renamed" && $3 == 0)) owner("no diff to inspect: " file)
+            if ($4 != "true") owner("no diff to inspect: " file)
             next
         }
         class == "test" && /^-/ { owner("removes test lines: " file) }
+        class == "testlist" && /^\+.*CONFIGURATIONS/ { owner("test limited to a configuration: " file) }
         class == "testlist" && /^-/ { owner("removes test registration: " file) }
         class == "testlist" && /^\+/ &&
             !/^\+[ \t]*(add_executable|nayla_target_warnings|target_link_libraries|add_test)\(([ \t]*[A-Za-z0-9_][A-Za-z0-9_.\/:]*)*[ \t]*\)[ \t]*$/ &&
