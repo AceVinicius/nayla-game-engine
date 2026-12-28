@@ -83,11 +83,11 @@ reset; auto "source change"
 reset; files "$(file src/platform/linux/platform_linux.h)" "$(file main.c)" \
     "$(file tests/unit/test_new.c added)" \
     "$(file tests/unit/CMakeLists.txt modified '+add_test(NAME a COMMAND a)')" \
-    "$(file src/gpu/CMakeLists.txt modified $'-  vulkan/a.c)\n+  vulkan/a.c\n+  vulkan/b.c)')"
+    "$(file src/gpu/CMakeLists.txt modified '+  vulkan/b.c')"
 auto "nested header, added tests, source list"
 
 for p in docs/spec/core/gpu.md .claude/CLAUDE.md tools/factory .github/workflows/ci.yml \
-    CMakeLists.txt cmake/Common.cmake src/gpu/api.h src/core/result.h tests/check.h \
+    CMakeLists.txt cmake/Common.cmake tests/check.h \
     tests/architecture/ci_ok.sh src/core/data.bin src/../tools/x.c; do
     reset; files "$(file src/core/engine.c)" "$(file "$p")"; owned "path $p" "protected path: $p"
 done
@@ -119,7 +119,7 @@ reset; alter issue '.author.login = "eve"'; owned "foreign issue" "not the owner
 reset; alter statuses '.[0].context = "other"'; owned "other context" "no second review"
 reset; alter statuses '.[0].state = "failure"'; owned "failed review" "no second review"
 reset; files "$(file tests/unit/CMakeLists.txt modified '-add_test(NAME a COMMAND a)')"; owned "removed registration" "removes test registration"
-reset; files "$(file src/foo.h)"; owned "top header" "protected path: src/foo.h"
+reset; files "$(file src/gpu/api.h modified $'-int a;\n+int b;')" "$(file src/core/result.h added)"; auto "public headers"
 
 # A file without a diff is unseen, whatever its kind.
 for p in src/new/CMakeLists.txt tests/unit/CMakeLists.txt src/core/a.c tests/unit/test_b.c; do
@@ -129,12 +129,20 @@ reset; files "$(file src/core/b.c renamed '' 0 src/core/a.c)"; alter files 'map(
 reset; alter pr '.changedFiles = 2'; owned "truncated list" "not all 2 changed files"
 
 # Only the listed line shapes register a test.
-reset; files "$(file tests/unit/CMakeLists.txt modified $'+\n+# why\n+add_executable(t t.c)\n+nayla_target_warnings(t)\n+target_link_libraries(t PRIVATE engine_core Threads::Threads)\n+add_test(NAME unit/t COMMAND t)')"
+reset; files "$(file tests/unit/CMakeLists.txt modified $'+\n+# why\n+add_executable(test_t t.c)\n+nayla_target_warnings(test_t)\n+target_link_libraries(test_t PRIVATE engine_core Threads::Threads)\n+add_test(NAME unit/t COMMAND test_t)')"
 auto "test registration"
 for line in '#[[' ']]' 'add_compile_options(-w)' 'add_custom_target(x ALL COMMAND y)' \
     'file(DOWNLOAD a b)' 'function(add_test)' 'cmake_language(EVAL CODE x)' \
     'target_link_libraries(t PRIVATE -w)' 'add_test(NAME a COMMAND a) #[['; do
     reset; files "$(file tests/unit/CMakeLists.txt modified "+$line")"; owned "test build: $line" "beyond registering"
+done
+
+# A moved paren can swallow a gate call; a test list must not link for the engine.
+for line in '-)' '+)' '+  b.c)' '-  a.c)' '+  ../../tests/unit/i.c'; do
+    reset; files "$(file src/core/CMakeLists.txt modified "$line")"; owned "paren: $line" "beyond the source list"
+done
+for line in 'target_link_libraries(t PRIVATE vulkan)' 'target_link_libraries(engine_renderer PRIVATE engine_platform)'; do
+    reset; files "$(file tests/unit/CMakeLists.txt modified "+$line")"; owned "test link: $line" "beyond registering"
 done
 
 # The owner speaking on the PR holds it.

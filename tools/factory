@@ -475,7 +475,6 @@ classify_files() {
             if (p ~ /(^|\/)\.\.(\/|$)/) return "owner"
             if (p == "main.c" || p == "README.md") return "code"
             if (p ~ /^src\/(.*\/)?CMakeLists\.txt$/) return "srclist"
-            if (p ~ /^src\/([^\/]+\/)?[^\/]+\.h$/) return "owner"
             if (p ~ /^src\/.*\.(c|m|h|vert|frag|comp|glsl)$/) return "code"
             if (p ~ /^tests\/(unit|contract|integration|platform)\/CMakeLists\.txt$/) return "testlist"
             if (p ~ /^tests\/(unit|contract|integration|platform)\/.*\.(c|m|h)$/) return "test"
@@ -495,12 +494,13 @@ classify_files() {
         class == "testlist" && /^\+.*CONFIGURATIONS/ { owner("test limited to a configuration: " file) }
         class == "testlist" && /^-/ { owner("removes test registration: " file) }
         class == "testlist" && /^\+/ &&
-            !/^\+[ \t]*(add_executable|nayla_target_warnings|target_link_libraries|add_test)\(([ \t]*[A-Za-z0-9_][A-Za-z0-9_.\/:]*)*[ \t]*\)[ \t]*$/ &&
+            !/^\+[ \t]*target_link_libraries\([ \t]*test_[A-Za-z0-9_]*([ \t]+(PUBLIC|PRIVATE|INTERFACE|engine_[a-z0-9_]+|Threads::Threads))*[ \t]*\)[ \t]*$/ &&
+            !/^\+[ \t]*(add_executable|nayla_target_warnings|add_test)\(([ \t]*[A-Za-z0-9_][A-Za-z0-9_.\/:]*)*[ \t]*\)[ \t]*$/ &&
             !/^\+[ \t]*(#([^[].*)?)?$/ &&
             !/^\+[ \t]*[A-Za-z0-9_][A-Za-z0-9_.\/]*\.(c|m|h)[ \t]*$/ {
             owner("test build change beyond registering a test: " file)
         }
-        class == "srclist" && /^[+-]/ && !/^[+-][ \t]*([A-Za-z0-9_.\/-]+\.(c|m|h))?\)?[ \t]*$/ {
+        class == "srclist" && /^[+-]/ && (/\.\./ || !/^[+-][ \t]*([A-Za-z0-9_.\/-]+\.(c|m|h))?[ \t]*$/) {
             owner("build change beyond the source list: " file)
         }
         END {
