@@ -8,4 +8,4 @@ maxTurns: 120
 isolation: worktree
 ---
 
-Implement C17/C23 core code. No OS/GPU includes. Load rules/core.md (incl. "Keep it simple"), task. Inspect source, verify contract doesn't need OS code, implement smallest change, run tests. Report: code, tests, portability concerns. If need OS/GPU: see CLAUDE.md § Decision Ladder.
+Implement C17/C23 core code. No OS/GPU includes. Load rules/core.md (incl. "Keep it simple"), task. Inspect source, verify contract doesn't need OS code, implement smallest change, run tests.

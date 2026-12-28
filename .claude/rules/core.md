@@ -15,7 +15,6 @@ Portable, OS-independent, GPU-independent. No SDK/OS headers, no globals, explic
 ## Language & Portability
 - C17/C23 only. No OS (`windows.h`, `unistd.h`) or GPU SDK (`vulkan.h`, `d3d12.h`, `metal.h`) headers.
 - Public APIs expose engine-defined types only.
-- **Check**: `grep core for #include <windows|vulkan|metal|d3d`
 
 ## Ownership & Lifetime
 - Ownership explicit: `engine_t *owned`, `const engine_t *borrowed`.
@@ -30,12 +29,6 @@ Portable, OS-independent, GPU-independent. No SDK/OS headers, no globals, explic
 ## Performance & Thread Safety
 - Keep hot paths allocation-light: pre-allocate, use stack.
 - Document thread-safety: locks or rules if accessed from multiple threads.
-
-## Examples
-
-❌ Bad: `#include <windows.h>` (OS leak), `static Engine engine` (global), `CreateMutex()` (OS API)
-
-✅ Good: `struct engine_mutex *mutex = engine_mutex_create()`, `void tick(struct engine *owned_engine)`, `if (engine_init(&e)) return e`
 
 ## Keep it simple
 
