@@ -68,7 +68,7 @@ The project MUST:
 * provide a stable internal C API;
 * be independent of operating-system APIs at the engine-core level;
 * be independent of graphics APIs at the renderer level;
-* support dynamically selectable platform and GPU backends;
+* support platform and GPU backends selected at build time, one of each per build (PLATFORM-092, ADR-013); selecting or loading a backend at run time is deferred (§40, §41);
 * isolate platform-specific code;
 * isolate GPU-API-specific code;
 * provide explicit resource ownership;
@@ -278,12 +278,13 @@ and expose configuration options for:
 ```text
 ENGINE_BUILD_TESTS
 ENGINE_BUILD_EXAMPLES
-ENGINE_ENABLE_VULKAN
-ENGINE_ENABLE_D3D12
-ENGINE_ENABLE_METAL
+NAYLA_PLATFORM_BACKEND
+NAYLA_GPU_BACKEND
 ENGINE_BUILD_SHARED
 ENGINE_BUILD_STATIC
 ```
+
+`NAYLA_PLATFORM_BACKEND` is `win32`, `macos` or `linux` and defaults to the host OS (PLATFORM-092). `NAYLA_GPU_BACKEND` is `none` or `vulkan` and defaults to `vulkan` on Linux and `none` elsewhere (ADR-013, which also gives the order in which these values land); D3D12 and Metal add a value when their backends exist. `none` needs no graphics SDK.
 
 Example:
 
@@ -1245,35 +1246,19 @@ GPU command recording SHOULD eventually support parallel recording where the bac
 
 # 40. Backend Discovery
 
-The engine SHOULD support explicit backend selection.
+The GPU backend is chosen explicitly when the build is configured, with the cache variable `NAYLA_GPU_BACKEND` (§7, ADR-013). Each build contains one selected backend, so there is no run-time backend type and no `AUTO` value.
 
-Example:
+If the selected backend's SDK is not found, configuration fails. It never falls back to another backend.
 
-```c
-typedef enum GpuBackendType {
-    GPU_BACKEND_AUTO,
-    GPU_BACKEND_VULKAN,
-    GPU_BACKEND_D3D12,
-    GPU_BACKEND_METAL
-} GpuBackendType;
-```
-
-Configuration:
-
-```text
-AUTO
-VULKAN
-D3D12
-METAL
-```
-
-In `AUTO`, the engine selects the best available backend.
+Choosing among several backends at run time is deferred until one binary must hold two of them. It then needs ADR-006 and the ABI of §41.
 
 ---
 
 # 41. Dynamic Backend Loading
 
-The architecture SHOULD allow GPU backends to be dynamically loaded.
+Deferred (ADR-013): GPU backends are linked at build time, one per build. The rest of this section is the direction for ADR-006, not a current requirement.
+
+The architecture SHOULD leave room for GPU backends to be dynamically loaded later.
 
 Conceptually:
 
@@ -1350,8 +1335,6 @@ typedef struct {
 
     bool fullscreen;
     bool vsync;
-
-    GpuBackendType gpu_backend;
 
     bool validation;
     bool debug;
