@@ -42,6 +42,10 @@ The first GPU backend (#100, Vulkan on Linux) needs four answers that the docume
 3. **Renderer tests link the alias.** **Rejected.** Their result would depend on the configured backend, and a Vulkan build would need the loader to test renderer code.
 4. **A real `none` library, always built.** **Chosen.**
 
+### Links
+
+Letting the renderer link `engine_gpu`, or a GPU backend link `engine_platform`, so that executables need no link order: **rejected**, because it ties a portable library to the configured backend and, for the renderer, brings the SDK into its link graph.
+
 ### Test placement
 
 1. **GPU tests in `tests/platform/`.** **Rejected.** That directory may include `native.h`; GPU tests must prove that the opaque `PlatformWindow *` is enough.
@@ -68,11 +72,11 @@ The first GPU backend (#100, Vulkan on Linux) needs four answers that the docume
    - Only executables link `engine_gpu` or a GPU backend, and none links more than one, because every backend defines the same functions.
    - An executable lists the renderer, then `engine_gpu`, then `engine_platform`. The renderer leaves GPU API symbols unresolved and a GPU backend leaves `platform_window_get_native` unresolved (PLATFORM-093), and GNU ld [searches an archive only once, where it appears](https://sourceware.org/binutils/docs/ld/Options.html). CMake [keeps the order of direct entries by default](https://cmake.org/cmake/help/v4.3/prop_tgt/LINK_LIBRARIES_STRATEGY.html).
    - `engine_renderer` links `engine_gpu_api` only, never a GPU backend or the alias. `engine_core` links neither (specs.md §51). A GPU backend never links a platform backend or `engine_platform`.
-   - PLAT-INV-4 checks these with `forbid_transitive_link`; the GPU rows land with #104.
+   - PLAT-INV-4 checks the library rules (the previous bullet) with `forbid_transitive_link`; the GPU rows land with #104. The one-backend limit and the link order are left to review.
 5. **Tests.**
    - Tests that need a GPU live in `tests/gpu/`. They may link `engine_gpu` and `engine_platform`, and they never include `native.h` (PLAT-INV-2 already forbids it there).
    - They are registered only when a real backend is selected, so a `none` build has nothing to skip.
-   - A GPU test exits with CTest's [skip code](https://cmake.org/cmake/help/v4.3/prop_test/SKIP_RETURN_CODE.html) (77), printing the reason, only when no adapter is available (instance creation returns `NOT_SUPPORTED`, or enumeration finds none) **and** `NAYLA_TEST_NO_GPU` is `1`. Without the declaration a missing adapter is a FAIL. The declaration excuses nothing else: an adapter the backend refuses, a lost device or a missing validation layer still fails, and with an adapter present the test runs. CI never declares it.
+   - A GPU test exits with CTest's [skip code](https://cmake.org/cmake/help/v4.3/prop_test/SKIP_RETURN_CODE.html) (77), printing the reason, only when no adapter is available (instance creation returns `NOT_SUPPORTED`, or enumeration finds none) **and** `NAYLA_TEST_NO_GPU` is `1`. Without the declaration a missing adapter is a FAIL. The declaration excuses nothing else: an adapter the backend refuses, a lost device or, in Debug, a missing validation layer still fails, and with an adapter present the test runs. CI never declares it.
    - A GPU test that opens a window treats `platform_init` by PLATFORM-101's rule (`NAYLA_TEST_NO_DISPLAY`). The two declarations are independent.
 
 ## Consequences
