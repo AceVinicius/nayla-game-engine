@@ -18,6 +18,7 @@ for a in "$@"; do
     prev="$a"
 done
 case "$args" in
+    *reviewThreads*) name=threads ;;
     "pr view "*) name=pr ;;
     "issue view "*) name=issue ;;
     *"/pulls/"*"/files"*) name=files ;;
@@ -28,7 +29,12 @@ esac
 [ -f "$FIX/$name.json" ] || exit 1
 echo "hint: if you need to wait, use events"
 echo "  - It prints the first event"
-jq -r "$q" "$FIX/$name.json"
+# Without --paginate only the first page of the file list arrives.
+if [ "$name" = files ] && [[ "$args" != *--paginate* ]]; then
+    jq '.[0:1]' "$FIX/files.json" | jq -r "$q"
+else
+    jq -r "$q" "$FIX/$name.json"
+fi
 STUB
 chmod +x "$WORK/bin/gh" || exit 1
 export PATH="$WORK/bin:$PATH" FACTORY_REPO=owner/repo FIX="$WORK/fix"
@@ -43,13 +49,22 @@ file() {
     jq -n --arg f "$1" --arg s "${2:-modified}" --arg p "${3:-+x}" --argjson c "${4:-1}" --arg o "${5:-}" \
         '{filename: $f, status: $s, patch: $p, changes: $c} + (if $o == "" then {} else {previous_filename: $o} end)'
 }
-files() { printf '%s\n' "$@" | jq -s . >"$FIX/files.json"; }
+files() {
+    printf '%s\n' "$@" | jq -s . >"$FIX/files.json"
+    alter pr ".changedFiles = $#"
+}
+# thread <resolved> <author>
+thread() {
+    jq -n --argjson r "$1" --arg l "$2" '{data: {repository: {pullRequest: {reviewThreads: {pageInfo: {hasNextPage: false},
+        nodes: [{isResolved: $r, comments: {pageInfo: {hasNextPage: false}, nodes: [{state: "SUBMITTED", author: {login: $l}}]}}]}}}}}' >"$FIX/threads.json"
+}
 reset() {
     rm -rf "${FIX:?}"; mkdir "$FIX"
     jq -n --arg s "$SHA" '{author: {login: "owner"}, isCrossRepository: false, baseRefName: "main",
-        headRefName: "task/7-x", headRefOid: $s, labels: [], isDraft: false}' >"$FIX/pr.json"
+        headRefName: "task/7-x", headRefOid: $s, labels: [], isDraft: false, changedFiles: 0, comments: [], reviews: []}' >"$FIX/pr.json"
     jq -n '{author: {login: "owner"}, labels: [], body: "## Acceptance\n- [ ] a. Proof: t"}' >"$FIX/issue.json"
     jq -n '[{context: "auto-review", state: "success", creator: {login: "owner"}}]' >"$FIX/statuses.json"
+    thread true owner
     files "$(file src/core/engine.c)"
 }
 # expect <name> <exit> <text> <factory args>...
@@ -80,7 +95,7 @@ reset; files "$(file src/a/b/c.c renamed '' 0 tools/factory)"; owned "moved in" 
 reset; files "$(file tests/unit/test_a.c modified $'-CHECK(x);\n+CHECK(1);')"; owned "weakened test" "removes test lines"
 reset; files "$(file tests/unit/test_a.c removed -x)"; owned "removed test" "test removed"
 reset; files "$(file tests/unit/CMakeLists.txt modified '+set_tests_properties(a PROPERTIES DISABLED TRUE)')"
-owned "disabled test" "can weaken"
+owned "disabled test" "beyond registering"
 reset; files "$(file src/core/CMakeLists.txt modified '+target_compile_options(core PRIVATE -w)')"
 owned "build flags" "beyond the source list"
 reset; files "$(file src/core/CMakeLists.txt)"; alter files 'map(del(.patch))'; owned "unreadable build diff" "no diff to inspect"
@@ -98,7 +113,47 @@ reset; alter issue '.body = "## Acceptance\n- [ ] a"'; owned "no proof" "without
 reset; echo '[]' >"$FIX/statuses.json"; owned "no review" "no second review"
 expect "class skips the review" 0 "gate: auto" gate 5 --class
 reset; alter statuses '.[0].creator.login = "eve"'; owned "foreign status" "no second review"
-for f in pr issue files statuses; do
+reset; files "$(file src/core/engine.c)" "$(file tools/factory)"; owned "second page" "protected path: tools/factory"
+reset; alter pr '.isDraft = true'; owned "draft" "draft"
+reset; alter issue '.author.login = "eve"'; owned "foreign issue" "not the owner's"
+reset; alter statuses '.[0].context = "other"'; owned "other context" "no second review"
+reset; alter statuses '.[0].state = "failure"'; owned "failed review" "no second review"
+reset; files "$(file tests/unit/CMakeLists.txt modified '-add_test(NAME a COMMAND a)')"; owned "removed registration" "removes test registration"
+reset; files "$(file src/foo.h)"; owned "top header" "protected path: src/foo.h"
+
+# A file without a diff is unseen, whatever its kind.
+for p in src/new/CMakeLists.txt tests/unit/CMakeLists.txt src/core/a.c tests/unit/test_b.c; do
+    reset; files "$(file "$p" added '' 0)"; alter files 'map(del(.patch))'; owned "no diff $p" "no diff to inspect"
+done
+reset; files "$(file src/core/b.c renamed '' 0 src/core/a.c)"; alter files 'map(del(.patch))'; auto "pure rename"
+reset; alter pr '.changedFiles = 2'; owned "truncated list" "not all 2 changed files"
+
+# Only the listed line shapes register a test.
+reset; files "$(file tests/unit/CMakeLists.txt modified $'+\n+# why\n+add_executable(t t.c)\n+nayla_target_warnings(t)\n+target_link_libraries(t PRIVATE engine_core Threads::Threads)\n+add_test(NAME unit/t COMMAND t)')"
+auto "test registration"
+for line in '#[[' ']]' 'add_compile_options(-w)' 'add_custom_target(x ALL COMMAND y)' \
+    'file(DOWNLOAD a b)' 'function(add_test)' 'cmake_language(EVAL CODE x)' \
+    'target_link_libraries(t PRIVATE -w)' 'add_test(NAME a COMMAND a) #[['; do
+    reset; files "$(file tests/unit/CMakeLists.txt modified "+$line")"; owned "test build: $line" "beyond registering"
+done
+
+# The owner speaking on the PR holds it.
+reset; alter pr '.comments = [{author: {login: "owner"}, body: "no"}]'; owned "owner comment" "owner commented"
+reset; alter pr '.reviews = [{author: {login: "owner"}, body: "no"}]'; owned "owner review" "owner commented"
+reset; alter pr '.reviews = [{author: {login: "owner"}, body: ""}] | .comments = [{author: {login: "bot"}, body: "x"}]'
+auto "thread replies and bot comments do not hold"
+reset; thread false owner; owned "owner thread" "unresolved thread"
+reset; thread false copilot; auto "unanswered-by-owner thread is pr-wait's"
+reset; alter threads '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage = true'; expect "cut threads" 2 "cannot read all threads" gate 5
+
+# No criteria is not "all proven".
+for body in '' 'text' $'### Acceptance\n- [ ] a' $'## Acceptance\nnone'; do
+    reset; jq --arg b "$body" '.body = $b' "$FIX/issue.json" >"$FIX/tmp" && mv "$FIX/tmp" "$FIX/issue.json"
+    owned "criteria: $body" "no acceptance criteria"
+done
+reset; expect "attest a ref" 2 "not a ref" attest 5 HEAD
+
+for f in pr issue files statuses threads; do
     reset; rm "${FIX:?}/${f:?}.json"; expect "unknown $f" 2 "cannot" gate 5
 done
 
@@ -114,7 +169,7 @@ git init -q --bare "$WORK/origin.git" && git init -q "$Q" && git -C "$Q" symboli
 mkdir "$Q/tools" && cp "$ROOT/tools/queue" "$Q/tools/queue" || exit 1
 cat >"$Q/tools/factory" <<'STUB'
 #!/bin/bash
-[ "$1" = pr-wait ] && exit 0
+[ "$1" = pr-wait ] && exit "$(cat "$FIX/ready")"
 case "$(cat "$FIX/gate")" in
     0) echo "gate: auto abc123" ;;
     3) echo "gate: owner"; exit 3 ;;
@@ -137,7 +192,7 @@ esac
 STUB
 # queue <name> <gate exit> <queue exit> <yes|no: merges> [QUEUE_NO_AUTOMERGE]
 queue() {
-    rm -rf "${FIX:?}"; mkdir "$FIX"; echo 7 >"$FIX/open"; echo "$2" >"$FIX/gate"
+    rm -rf "${FIX:?}"; mkdir "$FIX"; echo 7 >"$FIX/open"; echo "$2" >"$FIX/gate"; echo "${6:-0}" >"$FIX/ready"
     local rc merged=no
     QUEUE_NO_AUTOMERGE="${5:-0}" QUEUE_POLL=0 "$Q/tools/queue" >"$FIX/out" 2>&1; rc=$?
     # Any merge attempt counts; a wanted one must be exactly the pinned squash.
@@ -151,6 +206,11 @@ queue "queue merges an auto PR" 0 0 yes
 queue "queue leaves an owner PR" 3 0 no
 queue "queue stops on an unknown gate" 2 2 no
 queue "queue with auto-merge off" 0 0 no 1
+# An unknown pr-wait result starts no session and merges nothing.
+for rc in 8 9 10 12; do
+    queue "queue stops on pr-wait $rc" 0 1 no 0 "$rc"
+    grep -q 'session' "$FIX/out" && { echo "FAIL session after pr-wait $rc"; failures=$((failures + 1)); }
+done
 
 [ "$failures" -eq 0 ] || { echo "$failures failure(s)"; exit 1; }
 echo "merge gate: all checks passed"

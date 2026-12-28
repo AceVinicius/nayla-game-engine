@@ -18,8 +18,7 @@ POLL="${QUEUE_POLL:-120}"
 MAX="${1:-20}"
 SESSIONS=0
 
-# next-task waits for CI in the background; headless claude would otherwise
-# stop that wait after 10 minutes.
+# Headless claude otherwise stops waiting for subagents after 10 minutes.
 export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0
 
 say() { echo "queue: $*"; }
@@ -71,7 +70,7 @@ auto_merge() {
         *) die "cannot evaluate the gate for PR $1" ;;
     esac
     gh pr merge "$1" --repo "$REPO" --squash --match-head-commit "${out##*gate: auto }" ||
-        stop "PR $1 passed the gate but GitHub refused the merge"
+        stop "PR $1 passed the gate but GitHub refused the merge (is the branch behind main?)"
     say "PR $1 auto-merged: https://github.com/$REPO/pull/$1"
 }
 
@@ -102,11 +101,15 @@ while :; do
     sync_main
     pr="$(open_pr)" || die "cannot list PRs"
     if [ -n "$pr" ]; then
-        if ! ready "$pr"; then
-            # One session to fix it; next-task resumes an open PR first.
-            run_session
-            ready "$pr" || stop "PR $pr is still not ready; see the report above"
-        fi
+        ready "$pr"; rc=$?
+        case "$rc" in
+            0) ;;
+            # Failing checks or open threads: next-task resumes exactly these.
+            1|11)
+                run_session
+                ready "$pr" || stop "PR $pr is still not ready; see the report above" ;;
+            *) stop "PR $pr: pr-wait exit $rc needs a look (rules/tooling.md)" ;;
+        esac
         auto_merge "$pr" || wait_merge "$pr"
         continue
     fi
