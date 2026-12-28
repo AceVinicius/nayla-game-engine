@@ -1,4 +1,5 @@
 #include "engine.h"
+#include <windows.h>
 
 struct Engine {
   const EngineAllocator *allocator;
