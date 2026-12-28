@@ -42,3 +42,15 @@ nayla_target_warnings(test_platform_window)
 target_compile_definitions(test_platform_window PRIVATE $<$<C_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
 add_test(NAME contract/platform_window COMMAND test_platform_window)
 set_tests_properties(contract/platform_window PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+
+# Connection loss (ADR-012 follow-up 7): each run starts and kills a private
+# display server, Xvfb or headless Weston. Linux only. The test names the skips.
+if(NAYLA_PLATFORM_BACKEND STREQUAL "linux")
+  add_executable(test_platform_loss test_platform_loss.c)
+  target_link_libraries(test_platform_loss PRIVATE engine_platform)
+  nayla_target_warnings(test_platform_loss)
+  foreach(_system IN ITEMS x11 wayland)
+    add_test(NAME integration/platform_loss_${_system} COMMAND test_platform_loss ${_system})
+    set_tests_properties(integration/platform_loss_${_system} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+  endforeach()
+endif()
