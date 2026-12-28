@@ -2,12 +2,12 @@
 name: next-task
 description: Run one GitHub issue end to end. Picks a ready issue, dispatches agents, reviews, opens the PR and gets CI green. Stops at the owner's merge.
 disable-model-invocation: true
-argument-hint: "[issue number]"
+argument-hint: "[issue number | pr <number>]"
 ---
 
 # Next Task
 
-Arguments: `$ARGUMENTS`. A number is the issue to do; nothing: pick one. **One task per session**: given more, do the first and list the rest in the final report.
+Arguments: `$ARGUMENTS`. A number is the issue to do; `pr <number>`: repair that open PR of ours (step 1, Resume) and no other; nothing: pick one. **One task per session**: given more, do the first and list the rest in the final report.
 
 You are the orchestrator (CLAUDE.md § Orchestrator): dispatch and decide; do not edit code, build or test here. Running this skill is the owner's go-ahead to push `task/*` branches, open PRs and reply to review comments for this issue, and, after a goal check, to create the missing tasks or to comment on the goal and close it, and to create the rule-update task of step 6. It is not a go-ahead to merge: only `tools/queue` and the owner merge.
 
@@ -52,9 +52,9 @@ Spawn the agent the issue names. The brief is the issue number, the branch name 
 - On failure, triage `pr-wait` output (no `pr-comments`): real defects go to the implementer together, a fresh reviewer checks the fix as in step 4 (a round of its cap), push, answer all Copilot threads in one `pr-answer`, rerun `pr-wait`.
 - No Copilot review: rerun once; still none, report "not reviewed by Copilot", not ready.
 
-**Second review**, once `pr-wait` exits 0: `tools/factory gate <pr> --class`. `gate: owner` → nothing to do, the owner reviews it. `gate: auto <sha>` → spawn a fresh `reviewer` (Opus) with "Second review", the issue number and the branch, nothing from the first review.
+**Second review**, once `pr-wait` exits 0: `tools/factory gate <pr> --class`. `gate: owner` → nothing to do, the owner reviews it. `gate: auto <sha>` → `git fetch`, then spawn a fresh `reviewer` (Opus) with "Second review", the issue number and that `<sha>` (never the branch name, which can move), nothing from the first review.
 - `NEEDS_FIXES` → as in step 4, push, `pr-wait`, then a new second review of the new head. After two failed rounds, leave it to the owner.
-- `READY`, with no Copilot finding declined and no open concern → `tools/factory attest <pr> <sha>`.
+- `READY` naming that `<sha>`, with no Copilot finding declined and no open concern → `tools/factory attest <pr> <sha>`.
 - `OWNER`, or anything above not met → do not attest; name the reason in the final report.
 
 Never attest without that `READY` on that commit.

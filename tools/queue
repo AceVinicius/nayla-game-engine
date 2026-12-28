@@ -50,9 +50,10 @@ sync_main() {
 run_session() {
     [ "$SESSIONS" -lt "$MAX" ] || { say "session limit ($MAX) reached"; exit 0; }
     SESSIONS=$((SESSIONS + 1))
-    say "session $SESSIONS: /next-task"
+    local prompt="/next-task${1:+ pr $1}"
+    say "session $SESSIONS: $prompt"
     # shellcheck disable=SC2086 # flags are split on purpose
-    (cd "$PROJECT_DIR" && claude -p "/next-task" --model sonnet --permission-mode auto \
+    (cd "$PROJECT_DIR" && claude -p "$prompt" --model sonnet --permission-mode auto \
         ${QUEUE_CLAUDE_FLAGS:-}) || die "claude failed"
 }
 
@@ -106,7 +107,7 @@ while :; do
             0) ;;
             # Failing checks or open threads: next-task resumes exactly these.
             1|11)
-                run_session
+                run_session "$pr"
                 ready "$pr" || stop "PR $pr is still not ready; see the report above" ;;
             *) stop "PR $pr: pr-wait exit $rc needs a look (rules/tooling.md)" ;;
         esac

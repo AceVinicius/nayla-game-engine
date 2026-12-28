@@ -156,6 +156,19 @@ for body in '' 'text' $'### Acceptance\n- [ ] a' $'## Acceptance\nnone'; do
     reset; jq --arg b "$body" '.body = $b' "$FIX/issue.json" >"$FIX/tmp" && mv "$FIX/tmp" "$FIX/issue.json"
     owned "criteria: $body" "no acceptance criteria"
 done
+for body in $'## Acceptance\n- [ ] a. Proof: t\n - [ ] b' $'## Acceptance\n- [ ] a\n  - [ ] b. Proof: t' \
+    $'## Acceptance\n- [ ] a. Proof: t\n1. [ ] b'; do
+    reset; jq --arg b "$body" '.body = $b' "$FIX/issue.json" >"$FIX/tmp" && mv "$FIX/tmp" "$FIX/issue.json"
+    owned "unproven: $body" "without Proof"
+done
+reset; jq --arg b $'## Acceptance\n  - [ ] a\n    - Proof: t' '.body = $b' "$FIX/issue.json" >"$FIX/tmp" && mv "$FIX/tmp" "$FIX/issue.json"
+auto "indented criterion with its proof"
+
+for name in $'src/core/a.c\t.h' $'src/core/a.c\n.h'; do
+    reset; files "$(file "$name")"; owned "control character" "protected path: name-with-control-characters"
+    reset; files "$(file src/core/b.c renamed +x 1 "$name")"; owned "control character, moved" "moved from name-with-control-characters"
+done
+
 reset; expect "attest a ref" 2 "not a ref" attest 5 HEAD
 
 for f in pr issue files statuses threads; do
@@ -227,7 +240,7 @@ done
 # Failing CI (1) and open threads (11) get exactly the fix session.
 for rc in 1 11; do
     queue "queue fixes pr-wait $rc" 0 1 no 0 "$rc"
-    [ "$(grep -c '^claude -p /next-task ' "$FIX/log")" = 1 ] || { echo "FAIL no session after pr-wait $rc"; failures=$((failures + 1)); }
+    [ "$(grep -c '^claude -p /next-task pr 7 ' "$FIX/log")" = 1 ] || { echo "FAIL no session after pr-wait $rc"; failures=$((failures + 1)); }
 done
 
 [ "$failures" -eq 0 ] || { echo "$failures failure(s)"; exit 1; }

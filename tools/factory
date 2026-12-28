@@ -438,8 +438,8 @@ warn_unproven() {
         }
         { sub(/\r$/, "") }
         /^##? / { flush(); inside = tolower($0) ~ /^## +acceptance( criteria)? *$/; next }
-        /^([-*+]|[0-9]+\.) |^#|^[ \t]*$/ { flush() }
-        inside && /^[-*+] \[[ xX]\]/ { n++; open = 1; proven = 0 }
+        /^([-*+]|[0-9]+\.) |^#|^[ \t]*$|^[ \t]*([-*+]|[0-9]+[.)]) +\[[ xX]\]/ { flush() }
+        inside && /^[ \t]*([-*+]|[0-9]+[.)]) +\[[ xX]\]/ { n++; open = 1; proven = 0 }
         open && /Proof:/ { proven = 1 }
         END { flush() }'
 }
@@ -513,7 +513,7 @@ classify_files() {
 has_criteria() {
     awk '{ sub(/\r$/, "") }
         /^##? / { inside = tolower($0) ~ /^## +acceptance( criteria)? *$/ }
-        inside && /^[-*+] \[[ xX]\]/ { n++ }
+        inside && /^[ \t]*([-*+]|[0-9]+[.)]) +\[[ xX]\]/ { n++ }
         END { exit !n }'
 }
 
@@ -560,8 +560,9 @@ gate_class() {
     else
         reason "branch is not task/NNN-*"
     fi
-    files="$(gh_q api --paginate "repos/$REPO/pulls/$pr/files" -q '.[] |
-        (["F", .status, (.changes|tostring), ((.patch != null)|tostring), (.previous_filename // ""), .filename] | join("\t")),
+    files="$(gh_q api --paginate "repos/$REPO/pulls/$pr/files" -q 'def name: if test("[[:cntrl:]]") then "name-with-control-characters" else . end;
+        .[] |
+        (["F", .status, (.changes|tostring), ((.patch != null)|tostring), (.previous_filename // "" | name), (.filename | name)] | join("\t")),
         ((.patch // "") | split("\n")[] | select(test("^[+-]")))')" || die "cannot list files of PR $pr"
     # The API lists at most 3000 files: a short list is unknown, not eligible.
     [ "$(grep -c "^F$(printf '\t')" <<<"$files")" = "$changed" ] || reason "not all $changed changed files listed"
