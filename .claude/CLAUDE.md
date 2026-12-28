@@ -60,7 +60,7 @@ Agents decide. First check step 4: a case on that list goes to the owner before 
    - spec contradicts itself or is silent on observable behavior → `spec-writer`
    - task too big or wrongly sliced → `task-planner`
 4. **Ask the owner** only for:
-   - merging a PR;
+   - merging a PR that `tools/factory gate` calls the owner's (`rules/tasks.md` § Auto-merge);
    - changing a Core Invariant or reversing an accepted ADR;
    - a new third-party dependency, a cost, credentials or a licence;
    - deleting work or data that git cannot restore;
@@ -72,7 +72,7 @@ Ask once, with a recommendation, and continue with other unblocked work meanwhil
 
 ```
 /refine:    Goal → Investigate (verdict) → Design (only if a question is open) → Tasks, each criterion with its proof
-/next-task: Failing test → Code → factory check → Review (contract, security, quality) → PR + CI → owner merges
+/next-task: Failing test → Code → factory check → Review (contract, security, quality) → PR + CI → second review → auto-merge or owner
             last task of a goal merged → Goal check
 ```
 
@@ -106,6 +106,7 @@ The main session is the most expensive context: every step re-reads its whole hi
 - **Delegate, don't do**: code edits, builds and test runs go to agents.
 - **Keep the session short**: state lives in GitHub issues and PRs; start a new session or `/compact` after a milestone.
 - **Workflow**: `/refine <goal>` turns a goal into issues; `/next-task` runs one issue per session to a reviewed, green PR and holds the orchestration detail.
+- **Sequence**: `/roadmap` says what is next (read-only). `tools/queue`, run by the owner, starts a fresh `/next-task` session per issue, merges the PRs that pass the gate and waits for the owner on the rest.
 - When the owner asks to investigate, look into or evaluate something, run `/refine`.
 
 ## Compact Instructions

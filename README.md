@@ -60,6 +60,12 @@ See [.claude/CLAUDE.md](.claude/CLAUDE.md) for:
 - Task structure
 - Workflow stages
 
+To see what to do next, run `/roadmap` in Claude Code. To work through the ready issues one after another, run this from a clean checkout of `main`; it merges the low-risk PRs itself ([rules](.claude/rules/tasks.md)) and waits for you on the rest (`QUEUE_NO_AUTOMERGE=1` waits on all):
+
+```bash
+tools/queue
+```
+
 ## Directory Layout
 
 ```

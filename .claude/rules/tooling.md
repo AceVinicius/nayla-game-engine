@@ -8,6 +8,8 @@ Use `tools/factory` for routine operations; it keeps output short:
 - `prove <file> <patch-cmd> <test-regex>`: inject, rebuild, test, restore; proves a check bites.
 - `build {debug|release|sanitize}`, `test {unit|contract|integration|architecture|all}`.
 - `pr-wait <pr>`: wait for CI and Copilot (one review per PR); exit 0 only if green, reviewed, all answered; else 1 CI failed, 8 CI unknown, 9 no review, 10 head moved, 11 unanswered, 12 threads unknown.
+- `gate <pr> [--class]`: exit 0 if the PR may auto-merge, 3 with reasons if it is the owner's (`rules/tasks.md` § Auto-merge); `--class` skips the review record.
+- `attest <pr> <sha>`: record the second review's `READY` on that head.
 - `pr-comments <pr>`: threads to answer or fix.
 - `pr-answer <pr> <id> fixed <sha>|declined "<reason>" ...`: reply to and resolve Copilot threads.
 - `issue <n>`: title, state, body of an owner's issue, warns on criteria without `Proof:`; use instead of `gh issue view`.

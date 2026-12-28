@@ -21,5 +21,6 @@ Goal: `$ARGUMENTS`. You are the orchestrator (CLAUDE.md § Orchestrator). Runnin
 4. **Otherwise dispatch `task-planner`** with the goal in the owner's words. It checks what exists, then returns the outcome, non-goals, acceptance criteria with their proofs, and the design questions it could not settle. It creates nothing yet.
 5. **Settle the questions** with the decision ladder: `architect` or `gpu-architect` for design, `spec-writer` for observable behavior the specs do not define. Ask the owner only what step 4 of the ladder lists, all in one message with a recommendation each.
 6. **`SendMessage` the answers to the same planner.** It creates the issue `GOAL: <outcome>` (outcome, non-goals, acceptance criteria) and the task issues, each with `Parent: #<goal>`. A spec or ADR that must change first is its own task, and the others depend on it.
+7. **Task check**: spawn `reviewer` with "Task check" and the new issue numbers. Send its problems to the same planner to fix. A task whose PR needs the owner's eyes (observable behavior nobody specified, a new use of untrusted input, or the owner asked) gets the label `owner-review`: name it in the report.
 
 Final report, at most 10 lines (if no issue was created: the verdict and its evidence): the GOAL issue, the tasks in order with their lane, the rulings made, and `/next-task <n>` to start (one task per session).

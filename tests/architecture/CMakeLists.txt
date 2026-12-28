@@ -48,6 +48,9 @@ find_program(NAYLA_JQ jq)
 if(UNIX AND NAYLA_JQ)
   add_test(NAME architecture/factory_pr
     COMMAND "${NAYLA_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/factory_pr.sh")
+  # What may merge without the owner: `factory gate`/`attest` and tools/queue.
+  add_test(NAME architecture/merge_gate
+    COMMAND "${NAYLA_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/merge_gate.sh")
 endif()
 
 # The CI gate script and its wiring in ci.yml; Unix hosts.

@@ -52,6 +52,17 @@ An older issue without proofs is not sent back: the implementer derives them (`r
 
 **Standard** is everything else. When in doubt, standard. If the diff outgrows the small lane, it is reviewed as standard.
 
+## Auto-merge
+
+`tools/factory gate` decides, not an agent; `tools/queue` merges. A PR is auto only when all hold:
+- the owner's `task/NNN-*` PR to `main`, neither it nor its issue labelled `owner-review`, every criterion with a `Proof:`;
+- only these paths: `src/` (not headers directly in `src/<subsystem>/`), `main.c`, `README.md`, `tests/{unit,contract,integration,platform}/`;
+- in `src/**/CMakeLists.txt`, only source file names change; in tests, lines are only added;
+- at most 400 changed lines outside `tests/`;
+- a second review said `READY` on the head commit (`tools/factory attest`).
+
+So specs, ADRs, public headers, build, CI, gates, tools, agent config and architecture tests are always the owner's.
+
 ## Goals
 
 A `GOAL:` issue holds an outcome, non-goals and acceptance criteria; its tasks say `Parent: #<goal>`. It is never dispatched as a task.

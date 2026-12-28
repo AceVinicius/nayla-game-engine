@@ -1,0 +1,121 @@
+#!/bin/bash
+# queue: run /next-task for one ready issue after another, each in a fresh
+# headless session. PRs that pass `tools/factory gate` are squash-merged here;
+# for the others the queue waits for the owner's merge.
+#
+# usage: tools/queue [max-sessions]   (default 20), from a clean checkout of main
+# QUEUE_CLAUDE_FLAGS  extra claude flags, split on spaces
+# QUEUE_NO_AUTOMERGE  set to 1 to leave every merge to the owner
+# QUEUE_POLL          seconds between merge checks (default 120)
+# Exit: 0 nothing left to do or session limit reached, 1 needs the owner, 2 error.
+
+set -uo pipefail
+
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO="${FACTORY_REPO:-AceVinicius/nayla-game-engine}"
+OWNER="${REPO%/*}"
+POLL="${QUEUE_POLL:-120}"
+MAX="${1:-20}"
+SESSIONS=0
+
+# next-task waits for CI in the background; headless claude would otherwise
+# stop that wait after 10 minutes.
+export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0
+
+say() { echo "queue: $*"; }
+stop() { say "stopped: $*"; exit 1; }
+die() { say "$*" >&2; exit 2; }
+
+# Some gh builds add hint lines to their output; factory filters the same ones.
+gh_q() { gh "$@" | { grep -vE '^(hint: |    gh event listen|  - |Add `--timeout`|Events carry|It misses|See `gh event|Event subscriptions)' || true; }; }
+
+# Our first open task PR, or nothing. Fork branches are never ours.
+open_pr() {
+    gh_q pr list --repo "$REPO" --author "$OWNER" --state open --limit 100 \
+        --json number,headRefName,isCrossRepository \
+        -q '[.[] | select((.isCrossRepository | not) and (.headRefName | startswith("task/"))) | .number] | sort | .[0] // empty'
+}
+
+open_issues() {
+    gh_q issue list --repo "$REPO" --author "$OWNER" --state open --limit 500 \
+        --json number -q '[.[].number] | sort | map(tostring) | join(" ")'
+}
+
+# Branches and skills come from main, so bring it up to date before a session.
+sync_main() {
+    [ "$(git -C "$PROJECT_DIR" branch --show-current)" = main ] || die "check out main first"
+    [ -z "$(git -C "$PROJECT_DIR" status --porcelain --untracked-files=no)" ] || die "main has uncommitted changes"
+    git -C "$PROJECT_DIR" pull -q --ff-only || die "cannot fast-forward main"
+}
+
+run_session() {
+    [ "$SESSIONS" -lt "$MAX" ] || { say "session limit ($MAX) reached"; exit 0; }
+    SESSIONS=$((SESSIONS + 1))
+    say "session $SESSIONS: /next-task"
+    # shellcheck disable=SC2086 # flags are split on purpose
+    (cd "$PROJECT_DIR" && claude -p "/next-task" --model sonnet --permission-mode auto \
+        ${QUEUE_CLAUDE_FLAGS:-}) || die "claude failed"
+}
+
+ready() { "$PROJECT_DIR/tools/factory" pr-wait "$1"; }
+
+# Merges a ready PR if the gate allows it; returns 1 if it is the owner's.
+auto_merge() {
+    [ "${QUEUE_NO_AUTOMERGE:-0}" != 1 ] || return 1
+    local out rc
+    out="$("$PROJECT_DIR/tools/factory" gate "$1")"; rc=$?
+    printf '%s\n' "$out"
+    case "$rc" in
+        0) ;;
+        3) return 1 ;;
+        *) die "cannot evaluate the gate for PR $1" ;;
+    esac
+    gh pr merge "$1" --repo "$REPO" --squash --match-head-commit "${out##*gate: auto }" ||
+        stop "PR $1 passed the gate but GitHub refused the merge"
+    say "PR $1 auto-merged: https://github.com/$REPO/pull/$1"
+}
+
+# A failed query is unknown: keep polling.
+wait_merge() {
+    say "PR $1 is ready: https://github.com/$REPO/pull/$1"
+    say "waiting for your merge (Ctrl-C to quit; rerun to resume)"
+    local state
+    while :; do
+        state="$(gh_q pr view "$1" --repo "$REPO" --json state -q .state)" || state=""
+        case "$state" in
+            MERGED) say "PR $1 merged"; return ;;
+            CLOSED) stop "PR $1 was closed without a merge" ;;
+        esac
+        sleep "$POLL"
+    done
+}
+
+case "$MAX" in ''|*[!0-9]*) die "usage: tools/queue [max-sessions]" ;; esac
+
+# Two queues would take over each other's PR.
+LOCK="$(git -C "$PROJECT_DIR" rev-parse --absolute-git-dir)/queue.lock" || die "not a git checkout"
+mkdir "$LOCK" 2>/dev/null || die "another queue is running (if not: rmdir $LOCK)"
+trap 'rmdir "$LOCK"' EXIT
+trap 'exit 130' INT TERM
+
+while :; do
+    sync_main
+    pr="$(open_pr)" || die "cannot list PRs"
+    if [ -n "$pr" ]; then
+        if ! ready "$pr"; then
+            # One session to fix it; next-task resumes an open PR first.
+            run_session
+            ready "$pr" || stop "PR $pr is still not ready; see the report above"
+        fi
+        auto_merge "$pr" || wait_merge "$pr"
+        continue
+    fi
+    before="$(open_issues)" || die "cannot list issues"
+    [ -n "$before" ] || { say "no open issues: run /roadmap"; exit 0; }
+    run_session
+    pr="$(open_pr)" || die "cannot list PRs"
+    [ -z "$pr" ] || continue
+    # No PR: a goal check or a task split changes the issues. Otherwise stuck.
+    after="$(open_issues)" || die "cannot list issues"
+    [ "$before" != "$after" ] || stop "no PR and no issue change: parked or nothing ready"
+done
