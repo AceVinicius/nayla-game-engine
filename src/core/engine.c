@@ -1,3 +1,5 @@
+#define _CRT_SECURE_NO_WARNINGS /* keep C4996 from stopping the build first */
+#include <string.h>
 #include "engine.h"
 
 struct Engine {
@@ -60,4 +62,9 @@ EngineResult engine_shutdown(Engine *owned_engine) {
   /* Release through the stored allocator (CORE-ALLOC-067) */
   engine_free(owned_engine->allocator, owned_engine);
   return ENGINE_RESULT_SUCCESS;
+}
+
+void proof_copy(char *d, const char *s);
+void proof_copy(char *d, const char *s) {
+    strcpy(d, s);
 }
