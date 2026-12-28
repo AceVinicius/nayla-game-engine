@@ -20,29 +20,29 @@ verdict() {
 }
 
 #        want  name                       changes   code    job results
-verdict pass "all success"                success   true    success success success success
-verdict pass "success with code=false"    success   false   success success success success
-verdict pass "skipped with code=false"    success   false   skipped skipped skipped skipped
-verdict fail "one failure"                success   true    success failure success success
-verdict fail "one failure, code=false"    success   false   skipped failure skipped skipped
-verdict fail "one cancelled"              success   true    success success success cancelled
-verdict fail "one cancelled, code=false"  success   false   cancelled skipped skipped skipped
-verdict fail "skipped with code=true"     success   true    success skipped success success
-verdict fail "changes failed"             failure   true    success success success success
-verdict fail "changes skipped"            skipped   false   skipped skipped skipped skipped
-verdict fail "empty changes"              ""        true    success success success success
-verdict fail "empty code"                 success   ""      success success success success
-verdict fail "unknown code"               success   yes     success success success success
-verdict fail "unknown result"             success   true    success maybe success success
-verdict fail "unknown result, code=false" success   false   skipped maybe skipped skipped
-verdict fail "empty result"               success   true    success "" success success
-verdict fail "empty result, code=false"   success   false   "" skipped skipped skipped
+verdict pass "all success"                success   true    success success success success success
+verdict pass "success with code=false"    success   false   success success success success success
+verdict pass "skipped with code=false"    success   false   skipped skipped skipped skipped skipped
+verdict fail "one failure"                success   true    success failure success success success
+verdict fail "one failure, code=false"    success   false   skipped failure skipped skipped skipped
+verdict fail "one cancelled"              success   true    success success success cancelled success
+verdict fail "one cancelled, code=false"  success   false   cancelled skipped skipped skipped skipped
+verdict fail "skipped with code=true"     success   true    success skipped success success success
+verdict fail "changes failed"             failure   true    success success success success success
+verdict fail "changes skipped"            skipped   false   skipped skipped skipped skipped skipped
+verdict fail "empty changes"              ""        true    success success success success success
+verdict fail "empty code"                 success   ""      success success success success success
+verdict fail "unknown code"               success   yes     success success success success success
+verdict fail "unknown result"             success   true    success maybe success success success
+verdict fail "unknown result, code=false" success   false   skipped maybe skipped skipped skipped
+verdict fail "empty result"               success   true    success "" success success success
+verdict fail "empty result, code=false"   success   false   "" skipped skipped skipped skipped
 verdict fail "no arguments"
 verdict fail "no code"                    success
 verdict fail "no job results"             success   true
-verdict fail "one result omitted"         success   true    success success success
-verdict fail "one omitted, code=false"    success   false   skipped skipped skipped
-verdict fail "one result too many"        success   true    success success success success success
+verdict fail "one result omitted"         success   true    success success success success
+verdict fail "one omitted, code=false"    success   false   skipped skipped skipped skipped
+verdict fail "one result too many"        success   true    success success success success success success
 
 # The job keys under `jobs:`. A line at that depth which is not a plain key
 # prints as "?", so the comparison below fails instead of missing a job.
@@ -101,9 +101,9 @@ case "$(wired "$broken")" in
     *"the other jobs are"*extra*) ;;
     *) fail "an extra job in the workflow was not reported" ;;
 esac
-sed '/run: tools\/ci\/ci-ok/s/ "\$MACOS"/ # "$MACOS"/' "$WORKFLOW" >"$broken" || exit 1
+sed '/run: tools\/ci\/ci-ok/s/ "\$WINDOWS"/ # "$WINDOWS"/' "$WORKFLOW" >"$broken" || exit 1
 case "$(wired "$broken")" in
-    *"result of macos"*) ;;
+    *"result of windows"*) ;;
     *) fail "a commented-out argument was counted" ;;
 esac
 

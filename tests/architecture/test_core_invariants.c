@@ -3,7 +3,8 @@
  * command) cannot silently leave an invariant untested.
  *
  * Each row is a shell command that prints matches and exits 0 when it finds
- * a VIOLATION. A row passes when the command finds nothing. */
+ * a VIOLATION. A row passes when the command finds nothing, so TOOLS_CONTROL
+ * first proves that commands can run at all. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -73,6 +74,33 @@
 #define SCAN_IGNORES(form, mode, lines) \
     {"guard: scan ignores " form, \
      "out=$(printf '%s\\n' " lines " | " SCAN_AWK(mode) ") || exit 0; test -n \"$out\""}
+
+/* Must SUCCEED: a shell or tool that does not work fails every row's command,
+ * which would pass every row. */
+#define TOOLS_CONTROL \
+    "printf 'a\\n' | grep -q a" \
+    " && test \"$(printf 'a\\n' | awk '{ print $1 }')\" = a" \
+    " && test \"$(printf 'a\\n' | sed 's/a/b/')\" = b" \
+    " && test -n \"$(find " CORE " -name engine.c)\""
+
+/* Runs `cmd` in a POSIX shell and returns 0 only if it succeeded; -1 means it
+ * could not be started. */
+#if defined(_WIN32)
+/* system() uses cmd.exe. The command goes to bash on stdin, so cmd.exe never
+ * parses it; the outer quotes are the pair cmd.exe strips. */
+static int run_shell(const char *cmd) {
+    FILE *shell = _popen("\"\"" NAYLA_BASH "\" -s\"", "wb");
+    if (shell == NULL) {
+        return -1;
+    }
+    fputs(cmd, shell);
+    return _pclose(shell);
+}
+#else
+static int run_shell(const char *cmd) {
+    return system(cmd);
+}
+#endif
 
 typedef struct {
     const char *label;
@@ -245,8 +273,15 @@ int main(void) {
         printf("✓ engine_init/tick/shutdown lifecycle\n");
     }
 
+    if (run_shell(TOOLS_CONTROL) != 0) {
+        fprintf(stderr, "✗ control: the shell, grep, awk, sed or find does not work\n");
+        return 1;
+    }
+
     for (size_t i = 0; i < sizeof(checks) / sizeof(checks[0]); i++) {
-        if (system(checks[i].violation_cmd) == 0) {
+        fflush(stdout); /* the shell writes to the same stream */
+        int status = run_shell(checks[i].violation_cmd);
+        if (status == 0 || status == -1) {
             fprintf(stderr, "✗ %s\n", checks[i].label);
             failures++;
         } else {

@@ -191,11 +191,86 @@ jobs:
             tools/factory test all "$type"
           done
 
+  # MSVC on the Visual Studio generator, which needs no environment set up and
+  # cannot pick another compiler on PATH (#98). One job for both build types; the
+  # shell stops at the first failure.
+  windows:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # A Windows user's default, set so that the line-ending check below proves
+      # .gitattributes and not a setting of the runner image.
+      - run: git config --global core.autocrlf true
+
+      - uses: actions/checkout@v7
+
+      # CRLF breaks the shell scripts and can stop cmake/forbidden-*.txt matching.
+      - name: Check line endings
+        run: |
+          eol="$(git ls-files --eol -- '*.sh' '*.awk' 'cmake/*.txt')"
+          test -n "$eol"
+          if printf '%s\n' "$eol" | grep -E 'w/(crlf|mixed)'; then
+            echo "these files were checked out with carriage returns"
+            exit 1
+          fi
+
+      # Whether this runner can create a real window (#98). Gating until #34
+      # replaces it with contract/platform_window.
+      - name: Win32 window probe
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set "VS=%%i"
+          call "%VS%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          cl /nologo /W4 /WX /utf-8 /Fo"%RUNNER_TEMP%\probe.obj" /Fe"%RUNNER_TEMP%\probe.exe" tools\ci\win32-window-probe.c user32.lib || exit /b 1
+          "%RUNNER_TEMP%\probe.exe"
+
+      - name: Install CMake
+        run: |
+          python -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/Scripts/pip" install "cmake==$CMAKE_VERSION"
+          cygpath -w "$RUNNER_TEMP/tools/Scripts" >> "$GITHUB_PATH"
+
+      - name: Configure
+        run: |
+          cmake --version
+          cmake -S . -B build -A x64 -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+
+      # The image has GCC and Clang too: show which compiler was configured.
+      - name: Check the compiler is MSVC
+        run: |
+          info="$(cat build/CMakeFiles/*/CMakeCCompiler.cmake | tr -d '\r')"
+          printf '%s\n' "$info" | grep -E '^set\(CMAKE_C_COMPILER(_ID|_VERSION)? '
+          printf '%s\n' "$info" | grep -qx 'set(CMAKE_C_COMPILER_ID "MSVC")' \
+            || { echo "the C compiler is not MSVC"; exit 1; }
+
+      # The win32 backend is a stub until #34, so the window suite cannot run:
+      # the job declares it (PLATFORM-101) and requires that it is the only
+      # skipped test. #34 removes the variable and the skip check.
+      - name: Build and test (Debug, Release)
+        env:
+          NAYLA_TEST_NO_DISPLAY: "1"
+        run: |
+          for config in Debug Release; do
+            cmake --build build --config "$config" --parallel
+            log="$RUNNER_TEMP/ctest-$config.log"
+            ctest --test-dir build -C "$config" --output-on-failure | tee "$log"
+            skipped="$(tr -d '\r' < "$log" | sed -n '/did not run:/,/^$/s/^[[:space:]]*[0-9][0-9]* - //p')"
+            if [ "$skipped" != "contract/platform_window (Skipped)" ]; then
+              echo "expected contract/platform_window to be the only test that did not run, got: $skipped"
+              exit 1
+            fi
+          done
+
   # The one check to require: every other job must be listed in `needs` and
   # passed to the script (architecture/ci_ok). `always()`, because a skipped job
   # would pass as a required check.
   ci-ok:
-    needs: [changes, ubuntu-debug, ubuntu-release, sanitizers, macos]
+    needs: [changes, ubuntu-debug, ubuntu-release, sanitizers, macos, windows]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -210,4 +285,5 @@ jobs:
           UBUNTU_RELEASE: ${{ needs.ubuntu-release.result }}
           SANITIZERS: ${{ needs.sanitizers.result }}
           MACOS: ${{ needs.macos.result }}
-        run: tools/ci/ci-ok.sh "$CHANGES" "$CODE" "$UBUNTU_DEBUG" "$UBUNTU_RELEASE" "$SANITIZERS" "$MACOS"
+          WINDOWS: ${{ needs.windows.result }}
+        run: tools/ci/ci-ok.sh "$CHANGES" "$CODE" "$UBUNTU_DEBUG" "$UBUNTU_RELEASE" "$SANITIZERS" "$MACOS" "$WINDOWS"

@@ -1,6 +1,6 @@
 /* Win32 time and thread identity (PLATFORM-020..023). Stateless: no file-scope
- * state, no caching (PLATFORM-024, PLATFORM-090). Not compiled on the macOS or
- * Linux development hosts; it is checked only by a Windows toolchain. */
+ * state, no caching (PLATFORM-024, PLATFORM-090). Compiled only by
+ * the win32 backend (MSVC in CI), not on macOS or Linux hosts. */
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN

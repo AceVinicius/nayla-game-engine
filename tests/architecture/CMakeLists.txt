@@ -16,6 +16,11 @@ target_compile_definitions(test_core_invariants PRIVATE
   NAYLA_PLATFORM_SDK_IMPORTS="${CMAKE_SOURCE_DIR}/cmake/forbidden-platform-sdk-imports.txt"
 )
 
+# Its rows are shell commands; system() would run them under cmd.exe on Windows.
+if(WIN32)
+  target_compile_definitions(test_core_invariants PRIVATE NAYLA_BASH="${NAYLA_BASH}")
+endif()
+
 add_test(NAME architecture/core_invariants COMMAND test_core_invariants)
 
 # C17 build check: recompile every engine library source as C17. The source
@@ -38,16 +43,15 @@ target_include_directories(test_c17_build PRIVATE ${CMAKE_SOURCE_DIR})
 nayla_target_warnings(test_c17_build PEDANTIC_ERRORS)
 add_test(NAME architecture/c17_build COMMAND test_c17_build)
 
-# PR commands of tools/factory against a stub gh; Unix hosts with bash and jq.
-find_program(NAYLA_BASH bash)
+# PR commands of tools/factory against a stub gh; Unix hosts with jq.
 find_program(NAYLA_JQ jq)
-if(UNIX AND NAYLA_BASH AND NAYLA_JQ)
+if(UNIX AND NAYLA_JQ)
   add_test(NAME architecture/factory_pr
     COMMAND "${NAYLA_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/factory_pr.sh")
 endif()
 
-# The CI gate script and its wiring in ci.yml; Unix hosts with bash.
-if(UNIX AND NAYLA_BASH)
+# The CI gate script and its wiring in ci.yml; Unix hosts.
+if(UNIX)
   add_test(NAME architecture/ci_ok
     COMMAND "${NAYLA_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/ci_ok.sh")
 endif()

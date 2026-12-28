@@ -1,14 +1,25 @@
 # Common CMake utilities for the game engine.
 #
 # The forbid_* checks are grep-based and run before the target builds. They
-# delegate to cmake/forbid-pattern.sh with plain argv instead of an inline
-# `bash -c "..."` one-liner: a multi-token shell script embedded in one CMake
-# string gets mangled by the generator's own shell quoting. VERBATIM keeps the
-# `#` and `<` in the patterns from being read as shell syntax.
+# delegate to cmake/forbid-pattern.sh instead of an inline `bash -c "..."`
+# one-liner, which the generator's shell quoting mangles. Patterns reach the
+# script in a file, never as arguments: on Windows, Git's bash globs an unquoted
+# argument from MSBuild and eats its backslashes (`\(` arrives as `(`).
 #
 # Patterns are extended regexes (grep -E). Include checks are case-insensitive;
 # the allocation and output checks stay case-sensitive, as before.
 set(NAYLA_FORBID_PATTERN_SCRIPT "${CMAKE_SOURCE_DIR}/cmake/forbid-pattern.sh")
+
+# The shell of the forbid_* checks and the shell-based tests. On Windows it is
+# Git's: a bare `bash` can be the WSL launcher in System32.
+if(CMAKE_HOST_WIN32)
+  find_package(Git REQUIRED)
+  cmake_path(GET GIT_EXECUTABLE PARENT_PATH _nayla_git_dir)
+  find_program(NAYLA_BASH bash REQUIRED NO_DEFAULT_PATH
+    HINTS "${_nayla_git_dir}/../bin" "${_nayla_git_dir}/../../bin")
+else()
+  find_program(NAYLA_BASH bash REQUIRED)
+endif()
 
 # Warning flags for `target`, chosen per compiler by generator expression, so
 # every target gets the same set. Usage: nayla_target_warnings(target [PEDANTIC_ERRORS])
@@ -16,12 +27,9 @@ set(NAYLA_FORBID_PATTERN_SCRIPT "${CMAKE_SOURCE_DIR}/cmake/forbid-pattern.sh")
 # PEDANTIC_ERRORS. MSVC: /W4. Warnings-as-errors is not set here; it comes from
 # CMAKE_COMPILE_WARNING_AS_ERROR. Each source language (C, Objective-C) gets its
 # own branch because a $<COMPILE_LANG_AND_ID> genex matches only one language.
-# Known MSVC gaps, untested here (no Windows toolchain on the dev host):
-#  - tests/platform/test_platform_stateless.c includes <stdatomic.h>, which MSVC
-#    provides only with /experimental:c11atomics.
-#  - MSVC has no counterpart to -pedantic-errors (C_STANDARD already selects
-#    /std:c17), so PEDANTIC_ERRORS adds nothing there.
-#  - -fno-objc-arc (src/platform/CMakeLists.txt) is Apple-only; it has no MSVC form.
+# MSVC has no counterpart to -pedantic-errors (C_STANDARD already selects the
+# /std flag), so PEDANTIC_ERRORS adds nothing there. /utf-8: the sources are
+# UTF-8, and without it MSVC reads them in the machine's code page.
 function(nayla_target_warnings target)
   cmake_parse_arguments(PARSE_ARGV 1 _w "PEDANTIC_ERRORS" "" "")
   set(_gnu_flags -Wall -Wextra -Wpedantic)
@@ -31,7 +39,7 @@ function(nayla_target_warnings target)
   foreach(_lang IN ITEMS C OBJC)
     target_compile_options(${target} PRIVATE
       "$<$<COMPILE_LANG_AND_ID:${_lang},GNU,Clang,AppleClang>:${_gnu_flags}>"
-      "$<$<COMPILE_LANG_AND_ID:${_lang},MSVC>:/W4>"
+      "$<$<COMPILE_LANG_AND_ID:${_lang},MSVC>:/W4;/utf-8>"
     )
   endforeach()
 endfunction()
@@ -62,8 +70,13 @@ _nayla_pattern_file_re(NAYLA_PLATFORM_SDK_IMPORT_RE "${CMAKE_SOURCE_DIR}/cmake/f
 # files whose basename matches the ERE `exempt` (pass "" for no exemption).
 # `icase` is 1 for a case-insensitive match, "" otherwise.
 function(_nayla_forbid target description pattern dir exempt icase)
+  # One rule file per check: the pattern, then the exemption. LF, because a
+  # carriage return would become part of the pattern and match nothing.
+  string(MD5 _id "${target}|${description}|${dir}")
+  set(_rule "${CMAKE_BINARY_DIR}/forbid/${_id}.txt")
+  file(CONFIGURE OUTPUT "${_rule}" CONTENT "@pattern@\n@exempt@\n" @ONLY NEWLINE_STYLE LF)
   add_custom_command(TARGET ${target} PRE_BUILD
-    COMMAND bash "${NAYLA_FORBID_PATTERN_SCRIPT}" "${target}" "${description}" "${pattern}" "${dir}" "${exempt}" "${icase}"
+    COMMAND "${NAYLA_BASH}" "${NAYLA_FORBID_PATTERN_SCRIPT}" "${target}" "${description}" "${_rule}" "${dir}" "${icase}"
     VERBATIM
   )
 endfunction()

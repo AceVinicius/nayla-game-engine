@@ -25,6 +25,8 @@ find_package(Threads REQUIRED)
 add_executable(test_platform_stateless test_platform_stateless.c)
 target_link_libraries(test_platform_stateless PRIVATE engine_platform Threads::Threads)
 nayla_target_warnings(test_platform_stateless)
+# MSVC ships <stdatomic.h> behind this switch.
+target_compile_options(test_platform_stateless PRIVATE $<$<C_COMPILER_ID:MSVC>:/experimental:c11atomics>)
 add_test(NAME contract/platform_stateless COMMAND test_platform_stateless)
 # A wait(NULL, t) that sleeps must fail in bounded time, not hang CI (PLAT-INV-13).
 set_tests_properties(contract/platform_stateless PROPERTIES TIMEOUT 60)
@@ -35,6 +37,9 @@ set_tests_properties(contract/platform_stateless PROPERTIES TIMEOUT 60)
 add_executable(test_platform_window test_platform_window.c)
 target_link_libraries(test_platform_window PRIVATE engine_platform)
 nayla_target_warnings(test_platform_window)
+# MSVC deprecates getenv and tmpfile (C4996) for Microsoft-only *_s functions.
+# The test uses the ISO C ones correctly, so it keeps them.
+target_compile_definitions(test_platform_window PRIVATE $<$<C_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
 add_test(NAME contract/platform_window COMMAND test_platform_window)
 set_tests_properties(contract/platform_window PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 

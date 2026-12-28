@@ -123,7 +123,7 @@ static size_t utf8_valid_length(const uint8_t *s) {
 }
 
 char *platform_title_sanitize(const EngineAllocator *allocator, const char *title) {
-    static const char replacement[3] = {(char)0xEF, (char)0xBF, (char)0xBD};   /* U+FFFD */
+    static const uint8_t replacement[3] = {0xEF, 0xBF, 0xBD};   /* U+FFFD */
     size_t length = strlen(title);
     if (length > (SIZE_MAX - 1) / 3) {
         return NULL;
