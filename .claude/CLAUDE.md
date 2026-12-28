@@ -80,7 +80,7 @@ Ask once, with a recommendation, and continue with other unblocked work meanwhil
 - Small tasks take a shorter path (`rules/tasks.md` § Lanes).
 - Tools gate, models advise: dependency direction, warnings, sanitizers and CodeQL are checked by tests and CI, never by an agent's opinion alone.
 
-Independent tasks run in parallel (one agent per task, each in its own worktree); dependent ones run in order.
+Tasks run one per `/next-task` session, one session at a time, in dependency order.
 
 ## Effort & Tokens
 
@@ -105,7 +105,7 @@ Independent tasks run in parallel (one agent per task, each in its own worktree)
 The main session is the most expensive context: every step re-reads its whole history.
 - **Delegate, don't do**: code edits, builds and test runs go to agents.
 - **Keep the session short**: state lives in GitHub issues and PRs; start a new session or `/compact` after a milestone.
-- **Workflow**: `/refine <goal>` turns a goal into issues; `/next-task` runs issues to a reviewed, green PR and holds the orchestration detail.
+- **Workflow**: `/refine <goal>` turns a goal into issues; `/next-task` runs one issue per session to a reviewed, green PR and holds the orchestration detail.
 - When the owner asks to investigate, look into or evaluate something, run `/refine`.
 
 ## Compact Instructions

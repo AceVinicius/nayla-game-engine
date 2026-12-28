@@ -22,4 +22,4 @@ Goal: `$ARGUMENTS`. You are the orchestrator (CLAUDE.md § Orchestrator). Runnin
 5. **Settle the questions** with the decision ladder: `architect` or `gpu-architect` for design, `spec-writer` for observable behavior the specs do not define. Ask the owner only what step 4 of the ladder lists, all in one message with a recommendation each.
 6. **`SendMessage` the answers to the same planner.** It creates the issue `GOAL: <outcome>` (outcome, non-goals, acceptance criteria) and the task issues, each with `Parent: #<goal>`. A spec or ADR that must change first is its own task, and the others depend on it.
 
-Final report, at most 10 lines (if no issue was created: the verdict and its evidence): the GOAL issue, the tasks in order with their lane, the rulings made, and `/next-task <numbers>` to start.
+Final report, at most 10 lines (if no issue was created: the verdict and its evidence): the GOAL issue, the tasks in order with their lane, the rulings made, and `/next-task <n>` to start (one task per session).
