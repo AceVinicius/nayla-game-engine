@@ -3,6 +3,12 @@
 
 #include <stddef.h>   /* size_t, max_align_t */
 
+/* MSVC's C <stddef.h> declares no max_align_t (only its C++ <cstddef> does).
+ * This is the type its C++ library uses. */
+#if defined(_MSC_VER) && !defined(__cplusplus)
+typedef double max_align_t;
+#endif
+
 /* Allocator interface for engine heap memory allocation.
  * See docs/spec/core/allocator.md for the contract.
  */

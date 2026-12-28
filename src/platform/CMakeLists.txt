@@ -120,8 +120,8 @@ endif()
 
 # PLAT-INV-3(c) and the foundation rules (no direct allocation, no direct
 # output), with no exemption, on EVERY backend directory and the shared code,
-# whichever backend is selected: CI builds only Linux and macOS, so this is what
-# polices src/platform/win32/.
+# whichever backend is selected: a host compiles only its own backend, and these
+# checks police the other two.
 include(${CMAKE_SOURCE_DIR}/cmake/Common.cmake)
 foreach(_nayla_dir IN ITEMS ${_nayla_platform_known} common)
   set(_nayla_dir ${CMAKE_CURRENT_SOURCE_DIR}/${_nayla_dir})
