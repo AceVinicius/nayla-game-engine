@@ -79,7 +79,7 @@ static int run_cycle(HINSTANCE instance, UINT dpi) {
     Received received = {0};
     SIZE size;
     STEP(outer_size(320, 240, dpi, &size), "AdjustWindowRectExForDpi");
-    HWND window = CreateWindowExW(0, CLASS_NAME, L"probe", STYLE, CW_USEDEFAULT, CW_USEDEFAULT,
+    HWND window = CreateWindowExW(0, L"nayla-unregistered", L"probe", STYLE, CW_USEDEFAULT, CW_USEDEFAULT,
                                   size.cx, size.cy, NULL, NULL, instance, &received);
     STEP(window != NULL, "CreateWindowExW");
 
