@@ -252,8 +252,6 @@ jobs:
       # the job declares it (PLATFORM-101) and requires that it is the only
       # skipped test. #34 removes the variable and the skip check.
       - name: Build and test (Debug, Release)
-        env:
-          NAYLA_TEST_NO_DISPLAY: "1"
         run: |
           for config in Debug Release; do
             cmake --build build --config "$config" --parallel
