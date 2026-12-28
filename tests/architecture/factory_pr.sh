@@ -1,5 +1,5 @@
 #!/bin/bash
-# Tests of the PR commands of tools/factory (rules/tooling.md). GitHub is never
+# Tests of the GitHub commands of tools/factory (rules/tooling.md). GitHub is never
 # reached: stub `gh` and `sleep` come first on PATH.
 set -uo pipefail
 
@@ -34,6 +34,7 @@ case "$args" in
     "pr view "*headRefOid*) name=head ;;
     "pr view "*mergeStateStatus*) name=merge ;;
     "pr checks "*) name=checks ;;
+    "issue view "*) name=issue ;;
     "pr edit "*) name=edit ;;
     "run list "*) name=run ;;
     *) echo "stub gh: unexpected call" >&2; exit 1 ;;
@@ -398,8 +399,41 @@ comments_unknown() {
     [ "$RC" -ne 0 ] || fail "exit 0"
 }
 
+# view_body <body> [author]
+view_body() {
+    jq -nc --arg b "$1" --arg a "${2:-owner}" \
+        '{number: 7, title: "T", state: "OPEN", body: $b, author: {login: $a}}' >"$FIX/issue.json"
+}
+# view_prints <body> [warning]...: exit 0, the body unchanged, then exactly those lines.
+view_prints() {
+    local body="$1" want; shift
+    view_body "$body"
+    run issue 7
+    want="$(printf '%s\n' "#7 T [OPEN]" "" "$body" "$@")"
+    rc_is 0 && { [ "$OUT" = "$want" ] || fail "expected: $want"; }
+}
+no_proof() { echo "warning: acceptance criterion $1 names no Proof:"; }
+issue_missing_proof() {
+    view_prints $'## Acceptance\n- [ ] one. Proof: t\n- [ ] two\n  wrapped\n- [x] three\n  Proof: t\n- [ ] four\n\nProof: a note, not of four\n- [ ] five\n## Non-Goals\n- [ ] not a criterion' \
+        "$(no_proof 2)" "$(no_proof 4)" "$(no_proof 5)"
+}
+# GitHub bodies often end lines in CRLF; unindented wraps and sub-bullets belong to the item.
+issue_wrapped_crlf() {
+    view_prints $'## Acceptance Criteria\r\n- [ ] one\r\nlazy wrap. Proof: t\r\n- [ ] two\r\n  - sub. Proof: t\r\n- [ ] three\r' \
+        "$(no_proof 3)"
+}
+issue_all_proven() { view_prints $'## Acceptance\n- [ ] one. Proof: t\n- [ ] two\n  Proof: t'; }
+issue_no_section() { view_prints $'## Objective\n- [ ] loose item'; }
+issue_goal_format() { view_prints $'## Acceptance\n- G1. no checkbox'; }
+issue_untrusted() {
+    view_body "$MARK" "$MARK.user"
+    run issue 7
+    [ "$RC" -ne 0 ] || { fail "exit 0"; return 1; }
+    out_has "$MARK.user is not" && out_has "$MARK" 1
+}
+
 status=0
-for t in $(declare -F | awk '$3 ~ /^(answer_|wait_|untrusted_|comments_)/ {print $3}'); do
+for t in $(declare -F | awk '$3 ~ /^(answer_|wait_|untrusted_|comments_|issue_)/ {print $3}'); do
     if (fixtures "$t" && "$t"); then echo "ok   $t"; else echo "FAILED $t"; status=1; fi
 done
 exit $status

@@ -10,7 +10,7 @@ Use `tools/factory` for routine operations; it keeps output short:
 - `pr-wait <pr>`: wait for CI and Copilot (one review per PR); exit 0 only if green, reviewed, all answered; else 1 CI failed, 8 CI unknown, 9 no review, 10 head moved, 11 unanswered, 12 threads unknown.
 - `pr-comments <pr>`: threads to answer or fix.
 - `pr-answer <pr> <id> fixed <sha>|declined "<reason>" ...`: reply to and resolve Copilot threads.
-- `issue <n>`: title, state, body of an owner's issue; use instead of `gh issue view`.
+- `issue <n>`: title, state, body of an owner's issue, warns on criteria without `Proof:`; use instead of `gh issue view`.
 - `status`: build directories, generator, branch.
 
 The repository is public. Trusted: the owner, and Copilot (exact login) for reviews and comments. `issue`, `pr-comments` and `pr-wait` print no other user's text, only a count.

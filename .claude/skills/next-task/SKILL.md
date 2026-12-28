@@ -43,13 +43,13 @@ Spawn the agent the issue names. The brief is the issue number, the branch name 
 
 ## 4. Review
 - Spawn `reviewer` with the issue number, the branch, and the report's Acceptance and Proofs lines, copied as they are. Small lane: add `model: sonnet`, after checking with `git diff --stat origin/main...<branch>` that the change still fits the lane.
-- `NEEDS_FIXES` → `SendMessage` the blocking findings to the implementer, plus nits that are one-line fixes. Then have the same reviewer check only the fix.
+- `NEEDS_FIXES` → `SendMessage` the blocking findings to the implementer, plus nits that are one-line fixes. Then spawn a fresh `reviewer` (same model) to check only the fix, given the findings and the range `<reviewed-sha>..<branch>`; do not resume the first one. `<reviewed-sha>` is `git rev-parse <branch>` when the last reviewer was spawned.
 - Rounds 1–2: same implementer. Round 3: replace the implementer with a fresh agent of the same type and `model: opus`. Still failing: park it as `BLOCKED`.
 
 ## 5. PR
 - `git push -u origin <branch>`. No open PR yet: `gh pr create --head <branch>` (the main checkout is elsewhere) from the template, with `Closes #<n>` and any `Ruling:` lines.
 - `tools/factory pr-wait <pr>` with `run_in_background: true`.
-- On failure, triage `pr-wait` output (no `pr-comments`): real defects go to the implementer together, the reviewer checks the fix (a round of step 4's cap), push, answer all Copilot threads in one `pr-answer`, rerun `pr-wait`.
+- On failure, triage `pr-wait` output (no `pr-comments`): real defects go to the implementer together, a fresh reviewer checks the fix as in step 4 (a round of its cap), push, answer all Copilot threads in one `pr-answer`, rerun `pr-wait`.
 - No Copilot review: rerun once; still none, report "not reviewed by Copilot", not ready.
 
 ## 6. Finish

@@ -428,6 +428,22 @@ pr_wait_run() {
     return $rc
 }
 
+# Warns for each checkbox under "## Acceptance" (task template) without a
+# "Proof:". A criterion ends at a blank line, a heading or the next list item.
+warn_unproven() {
+    awk '
+        function flush() {
+            if (open && !proven) print "warning: acceptance criterion " n " names no Proof:"
+            open = 0
+        }
+        { sub(/\r$/, "") }
+        /^##? / { flush(); inside = tolower($0) ~ /^## +acceptance( criteria)? *$/; next }
+        /^([-*+]|[0-9]+\.) |^#|^[ \t]*$/ { flush() }
+        inside && /^[-*+] \[[ xX]\]/ { n++; open = 1; proven = 0 }
+        open && /Proof:/ { proven = 1 }
+        END { flush() }'
+}
+
 # Issue title, state and body only: no comments, no gh hints. An issue by
 # anyone but the owner is refused, title included.
 cmd_issue() {
@@ -442,6 +458,7 @@ cmd_issue() {
         "untrusted "*) die "issue $1 refused: author ${out#untrusted } is not the repository owner" ;;
     esac
     printf '%s\n' "$out"
+    warn_unproven <<<"$out"
 }
 
 # The threads that still need an answer or work. See list_threads.

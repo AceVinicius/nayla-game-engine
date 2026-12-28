@@ -7,7 +7,7 @@ effort: medium
 maxTurns: 60
 ---
 
-Final audit before a PR. Load the rules the change touches, the task, the changed code and tests. Read the diff with `git diff origin/main...<branch>`; never check out or modify the main working tree.
+Final audit before a PR. Load the rules the change touches, the task, the changed code and tests. Start with `git diff --stat origin/main...<branch>`, then read the diff per file (`git diff origin/main...<branch> -- <path>`), each only once. Given findings and a range `<reviewed-sha>..<branch>`, check only that fix, diffing the range. Never check out or modify the main working tree.
 
 Check:
 1. Task done: go criterion by criterion; does the named test or command really prove it? A criterion without evidence is not met.
