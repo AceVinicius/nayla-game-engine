@@ -238,7 +238,7 @@ jobs:
       - name: Configure
         run: |
           cmake --version
-          cmake -S . -B build -A x64 -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=gcc -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
 
       # The image has GCC and Clang too: show which compiler was configured.
       - name: Check the compiler is MSVC
