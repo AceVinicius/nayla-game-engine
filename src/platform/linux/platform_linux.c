@@ -214,6 +214,15 @@ EngineResult platform_window_create(PlatformWindow **out_window,
         return ENGINE_RESULT_NOT_SUPPORTED;
     }
 
+    /* A size the window system cannot represent is NOT_SUPPORTED, which comes
+     * before OUT_OF_MEMORY (PLATFORM-041, -042). */
+    uint32_t limit = platform->ops->max_window_size;
+    if (desc->width > limit || desc->height > limit) {
+        ENGINE_LOG_ERROR(platform->logger, "Platform", "platform_window_create: %ux%u exceeds the %s limit of %u per axis",
+                         (unsigned)desc->width, (unsigned)desc->height, platform->ops->name, (unsigned)limit);
+        return ENGINE_RESULT_NOT_SUPPORTED;
+    }
+
     char *title = platform_title_sanitize(resolved, desc->title);
     PlatformWindow *window = title ? engine_alloc(resolved, platform->ops->window_size, alignof(max_align_t)) : NULL;
     if (!window) {

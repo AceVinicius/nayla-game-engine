@@ -65,6 +65,7 @@ struct PlatformOps {
     const char *name;                   /* for logs */
     size_t platform_size;               /* sizeof the path's Platform struct */
     size_t window_size;                 /* sizeof the path's PlatformWindow struct */
+    uint32_t max_window_size;           /* per-axis limit of the window system (PLATFORM-042) */
     /* PLATFORM-033: probes the window system without any EngineAllocator
      * allocation. Logs the detail at WARN and returns NOT_SUPPORTED on failure,
      * leaving nothing open. */
@@ -77,6 +78,7 @@ struct PlatformOps {
     /* Releases an adopted connection. Performs no I/O in the lost state. */
     void (*close)(Platform *platform);
     /* `title` is sanitised UTF-8. The base is linked and `creating` is true.
+     * Neither size in `desc` exceeds max_window_size.
      * The window is visible on SUCCESS; sets its size with platform_linux_set_window_state. */
     EngineResult (*window_open)(PlatformWindow *window, const PlatformWindowDesc *desc, const char *title);
     void (*window_close)(PlatformWindow *window);   /* OS objects only */
