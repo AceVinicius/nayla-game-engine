@@ -195,6 +195,13 @@ case "$1 $2" in
     "issue list") echo ;;
 esac
 STUB
+# Without this stub the queue would start a real, billed Claude session.
+cat >"$WORK/bin/claude" <<'STUB'
+#!/bin/bash
+echo "claude $*" >>"$FIX/log"
+STUB
+chmod +x "$WORK/bin/claude" || exit 1
+[ "$(command -v claude)" = "$WORK/bin/claude" ] || { echo "FAIL claude is not stubbed"; exit 1; }
 # queue <name> <gate exit> <queue exit> <yes|no: merges> [QUEUE_NO_AUTOMERGE]
 queue() {
     rm -rf "${FIX:?}"; mkdir "$FIX"; echo 7 >"$FIX/open"; echo "$2" >"$FIX/gate"; echo "${6:-0}" >"$FIX/ready"
@@ -214,13 +221,13 @@ queue "queue with auto-merge off" 0 0 no 1
 # An unknown pr-wait result starts no session and merges nothing.
 for rc in 8 9 10 12; do
     queue "queue stops on pr-wait $rc" 0 1 no 0 "$rc"
-    grep -q 'session' "$FIX/out" && { echo "FAIL session after pr-wait $rc"; failures=$((failures + 1)); }
+    grep -q '^claude ' "$FIX/log" && { echo "FAIL session after pr-wait $rc"; failures=$((failures + 1)); }
 done
 
 # Failing CI (1) and open threads (11) get exactly the fix session.
 for rc in 1 11; do
     queue "queue fixes pr-wait $rc" 0 1 no 0 "$rc"
-    grep -q 'session' "$FIX/out" || { echo "FAIL no session after pr-wait $rc"; failures=$((failures + 1)); }
+    [ "$(grep -c '^claude -p /next-task ' "$FIX/log")" = 1 ] || { echo "FAIL no session after pr-wait $rc"; failures=$((failures + 1)); }
 done
 
 [ "$failures" -eq 0 ] || { echo "$failures failure(s)"; exit 1; }
