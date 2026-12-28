@@ -35,6 +35,8 @@ A task that leaves choices open costs a round trip. Before creating it, settle o
 
 Each acceptance criterion names its proof: a test name, a command, or an injection that must fail. "Meets ADR-012 follow-up 4" is not checkable; list what it requires. A task with a trust boundary has at least one criterion for malformed input.
 
+A task that adds or changes a test, test script, CI step or gate also has a criterion that it cannot pass without checking anything; its proof is an injection (subject skipped, missing or not run) that must fail.
+
 An older issue without proofs is not sent back: the implementer derives them (`rules/delivery.md` § Report).
 
 ## Lanes
