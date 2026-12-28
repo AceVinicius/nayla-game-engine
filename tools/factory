@@ -438,8 +438,8 @@ warn_unproven() {
         }
         { sub(/\r$/, "") }
         /^##? / { flush(); inside = tolower($0) ~ /^## +acceptance( criteria)? *$/; next }
-        /^([-*+]|[0-9]+\.) |^#|^[ \t]*$/ { flush() }
-        inside && /^[-*+] \[[ xX]\]/ { n++; open = 1; proven = 0 }
+        /^([-*+]|[0-9]+\.) |^#|^[ \t]*$|^[ \t]*([-*+]|[0-9]+[.)]) +\[[ xX]\]/ { flush() }
+        inside && /^[ \t]*([-*+]|[0-9]+[.)]) +\[[ xX]\]/ { n++; open = 1; proven = 0 }
         open && /Proof:/ { proven = 1 }
         END { flush() }'
 }
@@ -459,6 +459,147 @@ cmd_issue() {
     esac
     printf '%s\n' "$out"
     warn_unproven <<<"$out"
+}
+
+# Which PRs may merge without the owner. tools/queue merges only when `gate`
+# exits 0; anything not listed as safe here is the owner's.
+AUTO_CONTEXT="auto-review"
+AUTO_MAX_LINES=400 # changed lines outside tests/
+
+# Reads "F status changes haspatch previous path" records, each followed by the
+# +/- lines of its patch; prints one reason per thing that needs the owner.
+classify_files() {
+    awk -F'\t' -v max="$AUTO_MAX_LINES" '
+        function owner(why) { if (!seen[why]++) print why }
+        function path_class(p) {
+            if (p ~ /(^|\/)\.\.(\/|$)/) return "owner"
+            if (p == "main.c" || p == "README.md") return "code"
+            if (p ~ /^src\/(.*\/)?CMakeLists\.txt$/) return "srclist"
+            if (p ~ /^src\/([^\/]+\/)?[^\/]+\.h$/) return "owner"
+            if (p ~ /^src\/.*\.(c|m|h|vert|frag|comp|glsl)$/) return "code"
+            if (p ~ /^tests\/(unit|contract|integration|platform)\/CMakeLists\.txt$/) return "testlist"
+            if (p ~ /^tests\/(unit|contract|integration|platform)\/.*\.(c|m|h)$/) return "test"
+            return "owner"
+        }
+        $1 == "F" {
+            status = $2; file = $6; files++
+            class = path_class(file)
+            if (class == "owner") owner("protected path: " file)
+            if ($5 != "" && path_class($5) != class) owner("moved from " $5)
+            if (file !~ /^tests\//) lines += $3
+            if (class ~ /^test/ && status != "added" && status != "modified") owner("test " status ": " file)
+            if ($4 != "true") owner("no diff to inspect: " file)
+            next
+        }
+        class == "test" && /^-/ { owner("removes test lines: " file) }
+        class == "testlist" && /^\+.*CONFIGURATIONS/ { owner("test limited to a configuration: " file) }
+        class == "testlist" && /^-/ { owner("removes test registration: " file) }
+        class == "testlist" && /^\+/ &&
+            !/^\+[ \t]*(add_executable|nayla_target_warnings|target_link_libraries|add_test)\(([ \t]*[A-Za-z0-9_][A-Za-z0-9_.\/:]*)*[ \t]*\)[ \t]*$/ &&
+            !/^\+[ \t]*(#([^[].*)?)?$/ &&
+            !/^\+[ \t]*[A-Za-z0-9_][A-Za-z0-9_.\/]*\.(c|m|h)[ \t]*$/ {
+            owner("test build change beyond registering a test: " file)
+        }
+        class == "srclist" && /^[+-]/ && !/^[+-][ \t]*([A-Za-z0-9_.\/-]+\.(c|m|h))?\)?[ \t]*$/ {
+            owner("build change beyond the source list: " file)
+        }
+        END {
+            if (!files) owner("no changed files listed")
+            if (lines > max) owner("too large: " lines " lines outside tests (limit " max ")")
+        }'
+}
+
+# True if the issue body on stdin has a checkbox under "## Acceptance".
+has_criteria() {
+    awk '{ sub(/\r$/, "") }
+        /^##? / { inside = tolower($0) ~ /^## +acceptance( criteria)? *$/ }
+        inside && /^[ \t]*([-*+]|[0-9]+[.)]) +\[[ xX]\]/ { n++ }
+        END { exit !n }'
+}
+
+# Sets GATE_SHA and GATE_REASONS (empty: eligible by content). Any failed query
+# exits 2: unknown is never eligible.
+gate_class() {
+    local pr="$1" meta author cross base branch labels draft changed said files issue info
+    meta="$(gh_q pr view "$pr" --repo "$REPO" \
+        --json author,isCrossRepository,baseRefName,headRefName,headRefOid,labels,isDraft,changedFiles,comments,reviews \
+        -q '[.author.login, (.isCrossRepository|tostring), .baseRefName, .headRefName, .headRefOid,
+             ([.labels[].name]|join(",")), (.isDraft|tostring), (.changedFiles|tostring),
+             (([.comments[]|select(.author.login == "'"$OWNER"'")]
+               + [.reviews[]|select(.author.login == "'"$OWNER"'" and (.body // "") != "")])|length|tostring)]
+            | join("|")')" || die "cannot read PR $pr"
+    IFS='|' read -r author cross base branch GATE_SHA labels draft changed said <<<"$meta"
+    [ -n "$GATE_SHA" ] || die "cannot read PR $pr"
+    GATE_REASONS=""
+    reason() { GATE_REASONS+="  $1"$'\n'; }
+    [ "$author" = "$OWNER" ] || reason "author is not the owner"
+    [ "$cross" = false ] || reason "from a fork"
+    [ "$base" = main ] || reason "base is not main"
+    [ "$draft" = false ] || reason "draft"
+    case ",$labels," in *,owner-review,*) reason "PR is labelled owner-review" ;; esac
+    # The owner speaking on the PR holds it. Agents only reply inside threads.
+    [ "$said" = 0 ] || reason "the owner commented on the PR"
+    info="$(threads_q "$pr" '"\($t.pageInfo.hasNextPage == false) \([$t.nodes[]
+        | select((.isResolved | not) and (.comments.pageInfo.hasNextPage != false
+            or any(.comments.nodes[]; (.author.login | owner) and .state != "PENDING")))] | length)"')" \
+        || die "cannot read the threads of PR $pr"
+    case "$info" in
+        "true 0") ;;
+        "true "*) reason "unresolved thread with an owner comment" ;;
+        *) die "cannot read all threads of PR $pr" ;;
+    esac
+    if [[ "$branch" =~ ^task/([0-9]+)- ]]; then
+        issue="${BASH_REMATCH[1]}"
+        info="$(gh_q issue view "$issue" --repo "$REPO" --json author,labels \
+            -q '.author.login + "|" + ([.labels[].name]|join(","))')" || die "cannot read issue $issue"
+        [ "${info%%|*}" = "$OWNER" ] || reason "issue $issue is not the owner's"
+        case ",${info#*|}," in *,owner-review,*) reason "issue $issue is labelled owner-review" ;; esac
+        info="$(gh_q issue view "$issue" --repo "$REPO" --json body -q .body)" || die "cannot read issue $issue"
+        has_criteria <<<"$info" || reason "issue $issue has no acceptance criteria"
+        [ -z "$(warn_unproven <<<"$info")" ] || reason "issue $issue has criteria without Proof:"
+    else
+        reason "branch is not task/NNN-*"
+    fi
+    files="$(gh_q api --paginate "repos/$REPO/pulls/$pr/files" -q 'def name: if test("[[:cntrl:]]") then "name-with-control-characters" else . end;
+        .[] |
+        (["F", .status, (.changes|tostring), ((.patch != null)|tostring), (.previous_filename // "" | name), (.filename | name)] | join("\t")),
+        ((.patch // "") | split("\n")[] | select(test("^[+-]")))')" || die "cannot list files of PR $pr"
+    # The API lists at most 3000 files: a short list is unknown, not eligible.
+    [ "$(grep -c "^F$(printf '\t')" <<<"$files")" = "$changed" ] || reason "not all $changed changed files listed"
+    files="$(classify_files <<<"$files")" || die "cannot classify PR $pr"
+    while IFS= read -r info; do [ -z "$info" ] || reason "$info"; done <<<"$files"
+}
+
+# Exit 0: may auto-merge. Exit 3: the owner's. --class: content rules only.
+cmd_gate() {
+    is_number "${1:-}" || die "usage: factory gate <pr-number> [--class]"
+    gate_class "$1"
+    if [ "${2:-}" != --class ]; then
+        local review
+        review="$(gh_q api "repos/$REPO/commits/$GATE_SHA/statuses" \
+            -q '[.[]|select(.context == "'"$AUTO_CONTEXT"'")][0] | if . then .state + " " + .creator.login else "" end')" \
+            || die "cannot read statuses of $GATE_SHA"
+        [ "$review" = "success $OWNER" ] || GATE_REASONS+="  no second review recorded on ${GATE_SHA:0:7}"$'\n'
+    fi
+    if [ -n "$GATE_REASONS" ]; then
+        echo "gate: owner"
+        printf '%s' "$GATE_REASONS"
+        return 3
+    fi
+    echo "gate: auto $GATE_SHA"
+}
+
+# Records the second review's READY on exactly the reviewed commit.
+cmd_attest() {
+    is_number "${1:-}" && [ -n "${2:-}" ] || die "usage: factory attest <pr-number> <reviewed-sha>"
+    [[ "$2" =~ ^[0-9a-f]{7,40}$ ]] || die "attest: give the reviewed commit's sha, not a ref"
+    gate_class "$1"
+    [ -z "$GATE_REASONS" ] || { echo "attest: refused, PR $1 is the owner's:"; printf '%s' "$GATE_REASONS"; return 3; }
+    local full; full="$(git -C "$PROJECT_DIR" rev-parse --verify "$2^{commit}" 2>/dev/null)" || full="$2"
+    [ "$full" = "$GATE_SHA" ] || die "PR $1 head is ${GATE_SHA:0:7}, not the reviewed ${full:0:7}"
+    gh_q api -X POST "repos/$REPO/statuses/$GATE_SHA" -f state=success -f context="$AUTO_CONTEXT" \
+        -f description="second review: READY" >/dev/null || die "cannot record the review"
+    echo "attest: recorded on ${GATE_SHA:0:7}"
 }
 
 # The threads that still need an answer or work. See list_threads.
@@ -623,6 +764,8 @@ case "${1:-status}" in
     pr-comments) shift; cmd_pr_comments "$@" ;;
     pr-answer) shift; cmd_pr_answer "$@" ;;
     issue) shift; cmd_issue "$@" ;;
+    gate) shift; cmd_gate "$@" ;;
+    attest) shift; cmd_attest "$@" ;;
     status) cmd_status ;;
-    *) die "usage: factory {check [--ref <ref>]|prove|pr-wait|pr-comments|pr-answer|issue|rule|toc|build|test|status}" ;;
+    *) die "usage: factory {check [--ref <ref>]|prove|pr-wait|pr-comments|pr-answer|gate|attest|issue|rule|toc|build|test|status}" ;;
 esac

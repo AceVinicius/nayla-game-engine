@@ -55,10 +55,17 @@ See [docs/spec/architecture.md](docs/spec/architecture.md) for details.
 ## Development
 
 See [.claude/CLAUDE.md](.claude/CLAUDE.md) for:
-- How to use agents
-- When to escalate
-- Task structure
-- Workflow stages
+- Core invariants
+- When to escalate (the decision ladder)
+- Workflow and git rules
+
+Task structure is in [.claude/rules/tasks.md](.claude/rules/tasks.md).
+
+To see what to do next, run `/roadmap` in Claude Code. To work through the ready issues one after another, run this from a clean checkout of `main`; it merges the low-risk PRs itself ([rules](.claude/rules/tasks.md)) and waits for you on the rest (`QUEUE_NO_AUTOMERGE=1` waits on all):
+
+```bash
+tools/queue
+```
 
 ## Directory Layout
 
