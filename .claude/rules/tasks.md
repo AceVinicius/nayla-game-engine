@@ -27,6 +27,13 @@ Prefer:
 
 Size a task so one agent finishes it in about 100k tokens (CLAUDE.md § Effort & Tokens). Bigger means split it.
 
+Split, design tasks included, when any of these holds:
+- more than 5 requirements;
+- more than one kind of work: product code, build or CI, checks and gates, ADR, spec amendment (tests and docs of the same change do not count);
+- more than about 8 required files and specs to read.
+
+A piece must land green on its own; if it cannot, keep the task whole and say why in the issue.
+
 Do not duplicate specification text inside tasks. See CLAUDE.md § Decision Ladder.
 
 ## Ready for an agent
