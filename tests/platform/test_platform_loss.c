@@ -16,6 +16,7 @@
 /* kill, mkdtemp, setenv and friends: strict C23 mode hides POSIX. */
 #define _POSIX_C_SOURCE 200809L
 
+#include <errno.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -37,7 +38,9 @@
 #include "tests/check.h"
 
 #define SKIP_RETURN_CODE 77
-#define EXEC_FAILED_STATUS 127
+/* Child exit statuses: only a missing executable is SERVER_MISSING. */
+#define NOT_FOUND_STATUS 127
+#define LAUNCH_FAILED_STATUS 126
 #define SELECT_ENV "NAYLA_LINUX_WINDOW_SYSTEM"
 #define WAYLAND_SOCKET_NAME "nayla-loss"
 #define WINDOW_COUNT 2
@@ -69,8 +72,9 @@ static pid_t spawn(char *const argv[]) {
     if (pid == 0) {
         if (prctl(PR_SET_PDEATHSIG, SIGKILL) == 0 && getppid() == parent) {
             execvp(argv[0], argv);
+            _exit(errno == ENOENT ? NOT_FOUND_STATUS : LAUNCH_FAILED_STATUS);
         }
-        _exit(EXEC_FAILED_STATUS);
+        _exit(LAUNCH_FAILED_STATUS);
     }
     return pid;
 }
@@ -105,7 +109,7 @@ static ServerStatus server_start_failure(Server *server) {
         server->pid = 0;
     }
     server_cleanup(server);
-    return exited && WIFEXITED(status) && WEXITSTATUS(status) == EXEC_FAILED_STATUS ? SERVER_MISSING
+    return exited && WIFEXITED(status) && WEXITSTATUS(status) == NOT_FOUND_STATUS ? SERVER_MISSING
                                                                                   : SERVER_FAILED;
 }
 
@@ -186,7 +190,7 @@ static ServerStatus start_weston(Server *server) {
         if (waitpid(server->pid, &status, WNOHANG) == server->pid) {
             server->pid = 0;
             server_cleanup(server);
-            return WIFEXITED(status) && WEXITSTATUS(status) == EXEC_FAILED_STATUS ? SERVER_MISSING
+            return WIFEXITED(status) && WEXITSTATUS(status) == NOT_FOUND_STATUS ? SERVER_MISSING
                                                                                   : SERVER_FAILED;
         }
         (void)nanosleep(&(struct timespec){.tv_nsec = 20000000L}, NULL);
@@ -447,7 +451,11 @@ int main(int argc, char **argv) {
     }
 
     const char *forced = getenv(SELECT_ENV);
-    if (forced && *forced && strcmp(forced, subject->name) != 0) {
+    bool other = false;   /* an invalid value names no system, so it skips nothing */
+    for (size_t i = 0; forced && i < sizeof window_systems / sizeof window_systems[0]; i++) {
+        other = other || (&window_systems[i] != subject && strcmp(forced, window_systems[i].name) == 0);
+    }
+    if (other) {
         printf("skip: %s=%s restricts this run\n", SELECT_ENV, forced);
         return SKIP_RETURN_CODE;
     }
