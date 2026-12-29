@@ -59,8 +59,8 @@
  *     allocate-copy-release through the stored allocator, with the shim
  *     recording each block's size and alignment in its own block header or in
  *     user_data (CORE-ALLOC-036 already places that burden on the
- *     implementation). EngineAllocator gains no realloc (allocator.md
- *     section 13); adding one would be a spec amendment, never a backend
+ *     implementation). EngineAllocator gains no realloc, see allocator.md
+ *     section 13; adding one would be a spec amendment, never a backend
  *     decision.
  *   - An SDK allocation-scope / lifetime hint has no EngineAllocator field and
  *     is discarded at this boundary. A backend that wants it keeps it in its
@@ -82,6 +82,113 @@
  * This block records a decision only: it declares no types and no functions.
  * ------------------------------------------------------------------------- */
 
-/* Placeholder: API contract to be defined. */
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "src/core/result.h"
+#include "src/core/allocator.h"
+#include "src/core/logging.h"
+
+/* docs/spec/core/gpu.md, part 1. The GPU-0xx rules there define every function;
+ * all of them are THREAD_AFFINE to the platform thread (GPU-012). */
+
+/* Forward declaration only: native.h is never included here (PLATFORM-093). */
+typedef struct PlatformWindow PlatformWindow;
+
+typedef struct GpuInstance GpuInstance;
+typedef struct GpuAdapter GpuAdapter;
+typedef struct GpuDevice GpuDevice;
+typedef struct GpuQueue GpuQueue;
+typedef struct GpuBuffer GpuBuffer;
+typedef struct GpuTexture GpuTexture;
+typedef struct GpuCommandBuffer GpuCommandBuffer;
+typedef struct GpuSurface GpuSurface;
+typedef struct GpuSwapchain GpuSwapchain;
+
+/* Flags are uint32_t. Enums are stored in structs as int32_t. */
+#define GPU_INSTANCE_VALIDATION            (1u << 0)
+#define GPU_CAPABILITY_PRESENT             (1u << 0)
+#define GPU_BUFFER_USAGE_COPY_DESTINATION  (1u << 0)
+#define GPU_TEXTURE_USAGE_RENDER_TARGET    (1u << 0)
+#define GPU_TEXTURE_USAGE_COPY_SOURCE      (1u << 1)
+
+#define GPU_ADAPTER_NAME_SIZE        256u
+#define GPU_COPY_ROW_ALIGNMENT       256u
+#define GPU_COPY_OFFSET_ALIGNMENT    512u
+
+typedef enum GpuAdapterType {
+    GPU_ADAPTER_TYPE_UNKNOWN = 0, GPU_ADAPTER_TYPE_DISCRETE = 1, GPU_ADAPTER_TYPE_INTEGRATED = 2,
+    GPU_ADAPTER_TYPE_VIRTUAL = 3, GPU_ADAPTER_TYPE_CPU = 4
+} GpuAdapterType;
+typedef enum GpuMemory        { GPU_MEMORY_NONE = 0, GPU_MEMORY_READBACK = 1 } GpuMemory;
+typedef enum GpuFormat        { GPU_FORMAT_NONE = 0, GPU_FORMAT_RGBA8_UNORM = 1, GPU_FORMAT_BGRA8_UNORM = 2 } GpuFormat;
+typedef enum GpuTextureState  {
+    GPU_TEXTURE_STATE_NONE = 0, GPU_TEXTURE_STATE_PRESENT = 1,
+    GPU_TEXTURE_STATE_RENDER_TARGET = 2, GPU_TEXTURE_STATE_COPY_SOURCE = 3
+} GpuTextureState;
+typedef enum GpuSwapchainStatus {
+    GPU_SWAPCHAIN_STATUS_NONE = 0, GPU_SWAPCHAIN_STATUS_READY = 1,
+    GPU_SWAPCHAIN_STATUS_RECONFIGURE = 2, GPU_SWAPCHAIN_STATUS_SKIPPED = 3
+} GpuSwapchainStatus;
+
+typedef struct GpuAdapterInfo {
+    char name[GPU_ADAPTER_NAME_SIZE];
+    uint32_t vendor_id, device_id;
+    int32_t type;                               /* GpuAdapterType */
+    uint32_t reserved;                          /* 0 */
+    uint64_t dedicated_memory, shared_memory;   /* bytes, hints; 0 = unknown */
+} GpuAdapterInfo;
+typedef struct GpuCapabilities { uint64_t max_buffer_size; uint32_t max_texture_dimension_2d; uint32_t flags; } GpuCapabilities;
+typedef struct GpuBufferDesc   { uint64_t size; uint32_t usage; int32_t memory; } GpuBufferDesc;
+typedef struct GpuTextureDesc  { uint32_t width, height; int32_t format; uint32_t usage; } GpuTextureDesc;
+typedef struct GpuRenderPassDesc { GpuTexture *color_target; float clear_color[4]; /* R, G, B, A */ } GpuRenderPassDesc;
+typedef struct GpuTextureToBufferCopy {
+    GpuTexture *source; GpuBuffer *destination; uint64_t destination_offset;
+    uint32_t x, y, width, height, bytes_per_row, reserved;   /* reserved: 0 */
+} GpuTextureToBufferCopy;
+typedef struct GpuSwapchainInfo { uint32_t width, height; int32_t format; } GpuSwapchainInfo;
+
+ENGINE_NODISCARD EngineResult gpu_instance_create(GpuInstance **out, const EngineAllocator *allocator, const EngineLogger *logger, uint32_t flags);
+void         gpu_instance_destroy(GpuInstance *instance);
+bool         gpu_instance_is_validation_active(const GpuInstance *instance);
+uint32_t     gpu_instance_get_adapter_count(const GpuInstance *instance);
+GpuAdapter  *gpu_instance_get_adapter(GpuInstance *instance, uint32_t index);
+ENGINE_NODISCARD EngineResult gpu_adapter_get_info(const GpuAdapter *adapter, GpuAdapterInfo *out);
+
+ENGINE_NODISCARD EngineResult gpu_device_create(GpuDevice **out, GpuAdapter *adapter, const EngineAllocator *allocator);
+void         gpu_device_destroy(GpuDevice *device);
+ENGINE_NODISCARD EngineResult gpu_device_get_capabilities(const GpuDevice *device, GpuCapabilities *out);
+ENGINE_NODISCARD EngineResult gpu_device_can_present(const GpuDevice *device, const GpuSurface *surface, bool *out);
+GpuQueue    *gpu_device_get_queue(GpuDevice *device);
+
+ENGINE_NODISCARD EngineResult gpu_buffer_create(GpuBuffer **out, GpuDevice *device, const EngineAllocator *allocator, const GpuBufferDesc *desc);
+void         gpu_buffer_destroy(GpuBuffer *buffer);
+ENGINE_NODISCARD EngineResult gpu_buffer_map(GpuBuffer *buffer, uint64_t offset, uint64_t size, uint8_t **out);
+void         gpu_buffer_unmap(GpuBuffer *buffer);
+
+ENGINE_NODISCARD EngineResult gpu_texture_create(GpuTexture **out, GpuDevice *device, const EngineAllocator *allocator, const GpuTextureDesc *desc);
+void         gpu_texture_destroy(GpuTexture *texture);
+
+ENGINE_NODISCARD EngineResult gpu_command_buffer_create(GpuCommandBuffer **out, GpuDevice *device, const EngineAllocator *allocator);
+void         gpu_command_buffer_destroy(GpuCommandBuffer *cmd);
+ENGINE_NODISCARD EngineResult gpu_cmd_begin(GpuCommandBuffer *cmd);
+ENGINE_NODISCARD EngineResult gpu_cmd_end(GpuCommandBuffer *cmd);
+ENGINE_NODISCARD EngineResult gpu_cmd_transition_texture(GpuCommandBuffer *cmd, GpuTexture *texture, GpuTextureState before, GpuTextureState after);
+ENGINE_NODISCARD EngineResult gpu_cmd_begin_render_pass(GpuCommandBuffer *cmd, const GpuRenderPassDesc *desc);
+ENGINE_NODISCARD EngineResult gpu_cmd_end_render_pass(GpuCommandBuffer *cmd);
+ENGINE_NODISCARD EngineResult gpu_cmd_copy_texture_to_buffer(GpuCommandBuffer *cmd, const GpuTextureToBufferCopy *copy);
+
+ENGINE_NODISCARD EngineResult gpu_queue_submit(GpuQueue *queue, GpuCommandBuffer *cmd, uint64_t *out_value);
+ENGINE_NODISCARD EngineResult gpu_queue_wait(GpuQueue *queue, uint64_t value, uint64_t timeout_ns, bool *out_reached);
+
+ENGINE_NODISCARD EngineResult gpu_surface_create(GpuSurface **out, GpuInstance *instance, const EngineAllocator *allocator, const PlatformWindow *window);
+void         gpu_surface_destroy(GpuSurface *surface);
+
+ENGINE_NODISCARD EngineResult gpu_swapchain_create(GpuSwapchain **out, GpuDevice *device, const EngineAllocator *allocator, GpuSurface *surface);
+void         gpu_swapchain_destroy(GpuSwapchain *swapchain);
+ENGINE_NODISCARD EngineResult gpu_swapchain_configure(GpuSwapchain *swapchain, uint32_t width, uint32_t height);
+ENGINE_NODISCARD EngineResult gpu_swapchain_get_info(const GpuSwapchain *swapchain, GpuSwapchainInfo *out);
+ENGINE_NODISCARD EngineResult gpu_swapchain_acquire(GpuSwapchain *swapchain, GpuTexture **out, GpuSwapchainStatus *out_status);
+ENGINE_NODISCARD EngineResult gpu_swapchain_present(GpuSwapchain *swapchain, GpuSwapchainStatus *out_status);
 
 #endif /* GPU_API_H */

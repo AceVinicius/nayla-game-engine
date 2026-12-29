@@ -21,6 +21,8 @@
 #define CORE Q(NAYLA_CORE_SRC_DIR)
 #define REND Q(NAYLA_RENDERER_SRC_DIR)
 #define BOTH CORE " " REND
+#define GPU Q(NAYLA_GPU_SRC_DIR)
+#define ENGINE_DIRS BOTH " " GPU
 #define API_H Q(NAYLA_PLATFORM_SRC_DIR "/api.h")
 #define NATIVE_H Q(NAYLA_PLATFORM_SRC_DIR "/native.h")
 #define GPU_API_H Q(NAYLA_GPU_SRC_DIR "/api.h")
@@ -44,7 +46,10 @@
 #define LIST_GUARD(name, list) \
     {"guard: " name " list is present and compiles", \
      "test ! -s " list " || { grep -E -f " list " /dev/null; test $? -eq 2; }"}
-/* PLAT-INV-14 patterns, shared by the row and its guard.
+/* A broken inline pattern makes grep exit 2, which its row counts as a pass. */
+#define PATTERN_GUARD(name, patterns) \
+    {"guard: " name " pattern compiles", "grep -E " patterns " /dev/null; test $? -eq 2"}
+/* PLAT-INV-14 patterns, shared by the rows and their guard.
  * VAR: a column-0 declaration, with an optional array suffix, ending in ";" or ",".
  * FP: a column-0 function-pointer declarator "(*name"; the line must start
  * with a type token, so a statement such as "(*cb)(x);" or an indented
@@ -52,14 +57,27 @@
 #define PLAT14_VAR "^[A-Za-z_][A-Za-z0-9_ *]*[ *][*]?[A-Za-z_][A-Za-z0-9_]*(\\[[^]]*\\])*[[:space:]]*(=[^;]*)?[;,]"
 #define PLAT14_FP "^[A-Za-z_][A-Za-z0-9_ *]*\\([[:space:]]*\\*[[:space:]]*(const[[:space:]]+)?[A-Za-z_]"
 
+/* File-scope state (CLAUDE.md invariant #5): a column-0 non-const variable.
+ * See the PLAT-INV-14 rows for what the pipeline exempts. */
+#define NO_FILE_STATE(label, dir) \
+    {label, \
+     "grep -rnE --include='*.c' --include='*.m' --include='*.h'" \
+     " -e '" PLAT14_VAR "' -e '" PLAT14_FP "' " dir \
+     " | sed -E 's/\"[^\"]*\"//g; s/[{][^{}]*[}]//g; s/=[^,;]*//g; s/[)][[:space:]]*[(][^()]*[)]/)/g'" \
+     " | grep -vE ':[0-9]+:[^*,]*\\bconst\\b[^*,]*$|:[0-9]+:[^,]*\\*[[:space:]]*const\\b[^*,]*$" \
+     "|:[0-9]+:.*\\btypedef\\b|:[0-9]+:(struct|union|enum)[[:space:]]+[A-Za-z_0-9]+[[:space:]]*;'"}
+
 #define ALLOC_CALLS "\\b(malloc|calloc|realloc|aligned_alloc|free)\\s*\\("
+#define ALLOC_STATE "\\bstatic\\b[^(]*Allocator"
+#define LOG_STATE "\\bstatic\\b[^(]*(EngineLogger|EngineLogSink|EngineLogLevel)"
 /* grep -v matches the file path prefix of each "path:line:text" hit. */
 #define NOT_IN(file) " | grep -v " file
 
 /* LOG-INV-9: one row per name so a failure names which one fired. */
 #define NO_STREAM(name, pat) \
-    {"LOG-INV-9: no " name " in core or renderer", \
-     "grep -rE '" pat "' " BOTH NOT_IN("/log_console.c:")}
+    PATTERN_GUARD("LOG-INV-9 " name, "-e '" pat "'"), \
+    {"LOG-INV-9: no " name " in core, renderer or gpu", \
+     "grep -rE '" pat "' " ENGINE_DIRS NOT_IN("/log_console.c:")}
 
 /* Comment, literal and line-continuation aware rows (c_scan.awk). A find or
  * awk error (e.g. a missing path) counts as a violation. */
@@ -115,6 +133,9 @@ static const Check checks[] = {
     NO_FORBIDDEN("platform native.h", NATIVE_H),
     NO_FORBIDDEN("gpu api.h", GPU_API_H),
     NO_GPU_SDK("core and renderer", BOTH),
+    NO_GPU_SDK("gpu api.h", GPU_API_H),
+    /* The rows over src/gpu would pass on a missing path (grep exit 2). */
+    {"guard: src/gpu and src/gpu/api.h exist", "test ! -d " GPU " || test ! -f " GPU_API_H},
     /* Every conditional form, not only #ifdef. */
     SCAN_HITS("#if on a GPU backend", "gpu", "'#if defined(VULKAN)'"),
     SCAN_HITS("a continued #if", "gpu", "'#if defined(FOO) || \\' 'defined(VULKAN)'"),
@@ -136,10 +157,13 @@ static const Check checks[] = {
     {"PLAT-INV-3(c): no GPU or presentation @import in platform OS backends",
      "grep -rniE -f " Q(NAYLA_PLATFORM_SDK_IMPORTS) " " PLAT_OS_DIRS},
 
+    PATTERN_GUARD("ALLOC-INV-7", "-e '" ALLOC_CALLS "'"),
     {"ALLOC-INV-7: no direct allocation in core outside allocator.c",
      "grep -rE '" ALLOC_CALLS "' " CORE NOT_IN("allocator.c")},
     {"ALLOC-INV-7: no direct allocation in renderer",
      "grep -rE '" ALLOC_CALLS "' " REND},
+    {"ALLOC-INV-7: no direct allocation in gpu",
+     "grep -rE '" ALLOC_CALLS "' " GPU},
     {"ALLOC-INV-8: allocator.h avoids uintptr_t and EngineResult",
      "grep -E 'uintptr_t|EngineResult' '" NAYLA_CORE_SRC_DIR "/allocator.h'"},
     {"ALLOC-INV-8: allocator.h includes only <stddef.h>",
@@ -151,8 +175,9 @@ static const Check checks[] = {
      * every allocator type name contains it. [^(]* requires the type to come
      * before any "(", so static helper functions taking the type as a
      * parameter are not mistaken for mutable globals. */
+    PATTERN_GUARD("ALLOC-INV-10", "-e '" ALLOC_STATE "'"),
     {"ALLOC-INV-10: no file-scope mutable allocator state",
-     "grep -rE '\\bstatic\\b[^(]*Allocator' " BOTH NOT_IN("const")},
+     "grep -rE '" ALLOC_STATE "' " ENGINE_DIRS NOT_IN("const")},
 
     NO_STREAM("printf", "\\bprintf\\s*\\("),
     NO_STREAM("fprintf", "\\bfprintf\\s*\\("),
@@ -185,8 +210,9 @@ static const Check checks[] = {
     {"RESULT-INV-9: no global error state",
      "grep -rE '_last_error|_get_error' " BOTH},
 
+    PATTERN_GUARD("LOG-INV-5", "-e '" LOG_STATE "'"),
     {"LOG-INV-5: no file-scope mutable logger state",
-     "grep -rE '\\bstatic\\b[^(]*(EngineLogger|EngineLogSink|EngineLogLevel)' " BOTH NOT_IN("const")},
+     "grep -rE '" LOG_STATE "' " ENGINE_DIRS NOT_IN("const")},
     /* Repo-wide, but C sources only: docs and tasks discuss these names in
      * prose, and this file names them to check for them. */
     {"LOG-INV-5: no global logger symbols anywhere in C source",
@@ -242,8 +268,7 @@ static const Check checks[] = {
      * const and typedef lines (static const is allowed) and bare struct/union/
      * enum forward declarations. Heuristic: an indented or multi-line file-scope
      * declaration is not seen. */
-    {"guard: PLAT-INV-14 patterns compile",
-     "grep -E -e '" PLAT14_VAR "' -e '" PLAT14_FP "' /dev/null; test $? -eq 2"},
+    PATTERN_GUARD("PLAT-INV-14", "-e '" PLAT14_VAR "' -e '" PLAT14_FP "'"),
     /* sed first removes what cannot qualify a declarator: string literals,
      * {...} initializers, each "= value", and a function pointer's parameter
      * list. What remains is checked as ONE declarator: a line still holding a
@@ -251,12 +276,8 @@ static const Check checks[] = {
      * counts on its own. A declarator is const when it has no "*" and a
      * "const", or when "*const" follows its last "*" (the pointer itself);
      * "static const char *p" keeps its pointer mutable, so it is flagged. */
-    {"PLAT-INV-14: no file-scope non-const variable under src/platform (.c, .m, .h)",
-     "grep -rnE --include='*.c' --include='*.m' --include='*.h'"
-     " -e '" PLAT14_VAR "' -e '" PLAT14_FP "' " PLAT_DIR
-     " | sed -E 's/\"[^\"]*\"//g; s/[{][^{}]*[}]//g; s/=[^,;]*//g; s/[)][[:space:]]*[(][^()]*[)]/)/g'"
-     " | grep -vE ':[0-9]+:[^*,]*\\bconst\\b[^*,]*$|:[0-9]+:[^,]*\\*[[:space:]]*const\\b[^*,]*$"
-     "|:[0-9]+:.*\\btypedef\\b|:[0-9]+:(struct|union|enum)[[:space:]]+[A-Za-z_0-9]+[[:space:]]*;'"},
+    NO_FILE_STATE("PLAT-INV-14: no file-scope non-const variable under src/platform (.c, .m, .h)", PLAT_DIR),
+    NO_FILE_STATE("no file-scope non-const variable under src/gpu (.c, .m, .h)", GPU),
 };
 
 int main(void) {
