@@ -686,7 +686,8 @@ cmd_pr_answer() {
 # checked out in a worktree stay; remote branches and worktrees are not touched.
 cmd_cleanup() {
     [ $# -eq 0 ] || die "usage: factory cleanup"
-    git -C "$PROJECT_DIR" fetch -q origin main || die "cleanup: cannot fetch origin/main, nothing deleted"
+    git -C "$PROJECT_DIR" fetch -q origin main \
+        || { echo "cleanup: cannot fetch origin/main, nothing deleted"; return 1; }
     local rc=0 merged number oid heads=() fetch=()
     merged="$(gh_q pr list --repo "$REPO" --state merged --base main --limit 1000 \
         --json number,headRefOid,isCrossRepository \
@@ -707,8 +708,10 @@ cmd_cleanup() {
         [ "$name" != main ] && [ -z "$tree" ] || continue
         # Empty: the tip is reachable from one of these. A head that could not be
         # fetched is ignored, so it vouches for nothing.
-        if left="$(git -C "$PROJECT_DIR" rev-list --ignore-missing -n 1 "$tip" \
-            --not refs/remotes/origin/main ${heads[@]+"${heads[@]}"})" && [ -z "$left" ]; then
+        if ! left="$(git -C "$PROJECT_DIR" rev-list --ignore-missing -n 1 "$tip" \
+            --not refs/remotes/origin/main ${heads[@]+"${heads[@]}"})"; then
+            echo "kept $name: could not be checked (git rev-list failed)"; rc=1
+        elif [ -z "$left" ]; then
             if git -C "$PROJECT_DIR" branch -q -D "$name"; then
                 echo "deleted $name (was $tip)"
             else

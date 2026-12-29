@@ -110,9 +110,25 @@ cleanup_head_fetch_fails() {
 cleanup_main_fetch_fails() {
     g remote set-url origin "$FIX/missing"
     run cleanup
-    [ "$RC" -ne 0 ] || { fail "exit 0"; return 1; }
+    [ "$RC" -eq 1 ] || { fail "exit $RC"; return 1; }
     # shellcheck disable=SC2086 # one word per branch
     left $ALL && out_has "cannot fetch origin/main"
+}
+# A stub git fails rev-list for one merged branch: unknown, not "not merged".
+cleanup_rev_list_fails() {
+    local git squash
+    git="$(command -v git)" squash="$(tip squash)"
+    mkdir "$FIX/bin" || return 1
+    cat >"$FIX/bin/git" <<STUB
+#!/bin/bash
+case " \$* " in *" rev-list "*" $squash --not "*) exit 128 ;; esac
+exec "$git" "\$@"
+STUB
+    chmod +x "$FIX/bin/git" || return 1
+    PATH="$FIX/bin:$PATH" run cleanup
+    [ "$RC" -eq 1 ] || { fail "exit $RC"; return 1; }
+    left current fork later main open squash tree \
+        && out_has "kept squash: could not be checked" && out_has "deleted behind"
 }
 
 status=0
