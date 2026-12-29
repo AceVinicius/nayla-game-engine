@@ -381,11 +381,12 @@ EngineResult platform_window_create(PlatformWindow **out_window,
         return ENGINE_RESULT_NOT_SUPPORTED;
     }
     /* A process's first ShowWindow ignores its argument when the launcher gave a
-     * STARTUPINFO, which may say SW_HIDE; later calls obey (PLATFORM-041).
+     * STARTUPINFO, which may say SW_HIDE or SW_SHOWMINIMIZED; later calls obey,
+     * and SW_SHOWNORMAL also restores, which SW_SHOW does not (PLATFORM-041).
      * https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindow */
     ShowWindow(hwnd, SW_SHOW);
-    if (!IsWindowVisible(hwnd)) {
-        ShowWindow(hwnd, SW_SHOW);
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+        ShowWindow(hwnd, SW_SHOWNORMAL);
     }
     window_sync_size(window);
     window->creating = false;
