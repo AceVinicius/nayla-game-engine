@@ -19,6 +19,18 @@ target_link_libraries(test_platform_smoke PRIVATE engine_platform)
 nayla_target_warnings(test_platform_smoke)
 add_test(NAME unit/platform_smoke COMMAND test_platform_smoke)
 
+# Win32 only: a launcher that hides or minimizes the first window (PLATFORM-041), and the
+# end-of-session query (PLATFORM-043).
+if(NAYLA_PLATFORM_BACKEND STREQUAL "win32")
+  foreach(case show session)
+    add_executable(test_platform_win32_${case} test_platform_win32_${case}.c)
+    target_link_libraries(test_platform_win32_${case} PRIVATE engine_platform)
+    nayla_target_warnings(test_platform_win32_${case})
+    add_test(NAME unit/platform_win32_${case} COMMAND test_platform_win32_${case})
+    set_tests_properties(unit/platform_win32_${case} PROPERTIES TIMEOUT 60)
+  endforeach()
+endif()
+
 # Stateless conformance (PLATFORM-100..102; PLAT-INV-6, -7, -8, -13). Never
 # skips (PLATFORM-101). The helper thread needs pthreads on POSIX hosts.
 find_package(Threads REQUIRED)

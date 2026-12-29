@@ -136,15 +136,6 @@ static int test_window_create_rules(void) {
         platform_shutdown(real);
     } else {
         fprintf(stderr, "skip: no window system reachable; window create checked only for validation\n");
-#if defined(_WIN32)
-        /* Only the Win32 stub never dereferences the Platform, so the sentinel is
-         * safe there. The macOS and Linux backends dereference it (NSWindow
-         * creation; the ops table), so the NOT_SUPPORTED check is not run with
-         * the sentinel on them. */
-        w = poison;
-        EXPECT(platform_window_create(&w, platform, NULL, &desc), ENGINE_RESULT_NOT_SUPPORTED);
-        CHECK(w == NULL, "platform_window_create left *out_window non-NULL");
-#endif
     }
     return 0;
 }
@@ -221,7 +212,7 @@ static int test_event_queue(void) {
     return 0;
 }
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(_WIN32)
 static void *failing_alloc(const EngineAllocator *allocator, size_t size, size_t alignment) {
     (void)size;
     (void)alignment;
@@ -234,6 +225,7 @@ static void noop_free(const EngineAllocator *allocator, void *memory) {
     (void)memory;
 }
 
+#if defined(__linux__)
 /* PLATFORM-033: validate, then probe without allocating, then allocate. With
  * no X server reachable the result is NOT_SUPPORTED even for an always-NULL
  * allocator, and the allocator is never called. Linux only: the other
@@ -262,6 +254,7 @@ static int test_init_probes_before_allocating(void) {
     CHECK(calls == 0, "the allocator was called %d times before the probe failed", calls);
     return 0;
 }
+#endif
 
 /* Each desc must be refused with NOT_SUPPORTED and create nothing. The
  * allocator always fails, so a refusal that comes after an allocation reports
@@ -285,20 +278,23 @@ static int check_sizes_refused(Platform *platform, const PlatformWindowDesc *des
 
 /* A size the window system cannot represent is refused up front, never wrapped
  * or truncated (PLATFORM-042, edge case 22), and before anything is allocated
- * (PLATFORM-041). 0x80000000 is beyond both Linux
- * backends, so it runs on the inherited window system. 65536 is beyond X11's
- * 16-bit sizes only (Wayland can represent it), so x11 is forced for it; a
- * wrap to 0 there would kill the process through Xlib's default error handler.
- * Skips what has no reachable window system, since platform_init fails first. */
+ * (PLATFORM-041). 0x80000000 is beyond both Linux backends and Win32, so it
+ * runs on the inherited window system. 65536 is beyond X11's 16-bit sizes only
+ * (Wayland can represent it), so x11 is forced for it; a wrap to 0 there would
+ * kill the process through Xlib's default error handler. Skips what has no
+ * reachable window system, since platform_init fails first. */
 static int test_oversize_window_is_refused(void) {
     Platform *platform = NULL;
     if (platform_init(&platform, NULL, NULL) != ENGINE_RESULT_SUCCESS) {
         fprintf(stderr, "skip: no window system reachable; oversize window size not exercised\n");
         return 0;
     }
-    const PlatformWindowDesc beyond_both[] = {{"smoke", 0x80000000u, 100, 0}, {"smoke", 100, 0x80000000u, 0}};
-    int failed = check_sizes_refused(platform, beyond_both, 2);
+    const PlatformWindowDesc beyond_all[] = {{"smoke", 0x80000000u, 100, 0}, {"smoke", 100, 0x80000000u, 0}};
+    int failed = check_sizes_refused(platform, beyond_all, 2);
     platform_shutdown(platform);   /* before the next platform_init (PLATFORM-036) */
+#if !defined(__linux__)
+    return failed;
+#else
     /* No early return on failure: the X11 limit below is reported on its own. */
 
     const char *saved_system = getenv("NAYLA_LINUX_WINDOW_SYSTEM");
@@ -317,6 +313,7 @@ static int test_oversize_window_is_refused(void) {
     failed |= check_sizes_refused(platform, beyond_x11, 2);
     platform_shutdown(platform);
     return failed;
+#endif
 }
 #endif
 
@@ -332,6 +329,8 @@ static const TestCase tests[] = {
     {"unit/platform_smoke: event queue coalesces, bounds and purges", test_event_queue},
 #if defined(__linux__)
     {"unit/platform_smoke: platform_init probes before allocating", test_init_probes_before_allocating},
+#endif
+#if defined(__linux__) || defined(_WIN32)
     {"unit/platform_smoke: oversize window size is refused", test_oversize_window_is_refused},
 #endif
 };

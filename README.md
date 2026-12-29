@@ -133,6 +133,6 @@ tools/factory test all
 
 ## Status
 
-Foundation (result, allocator, logging), core and renderer skeletons, and the Platform API are in place; the macOS platform backend is implemented and conformance-tested. Linux and Win32 backends and the GPU API are in progress.
+Foundation (result, allocator, logging), core and renderer skeletons, and the Platform API are in place; the macOS, Linux and Win32 platform backends are implemented. The GPU API is in progress.
 
 Work is tracked in [GitHub issues](https://github.com/AceVinicius/nayla-game-engine/issues).
