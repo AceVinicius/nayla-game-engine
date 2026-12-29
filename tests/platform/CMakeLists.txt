@@ -19,6 +19,15 @@ target_link_libraries(test_platform_smoke PRIVATE engine_platform)
 nayla_target_warnings(test_platform_smoke)
 add_test(NAME unit/platform_smoke COMMAND test_platform_smoke)
 
+# A launcher that hides the first window (PLATFORM-041). Win32 only.
+if(NAYLA_PLATFORM_BACKEND STREQUAL "win32")
+  add_executable(test_platform_win32_show test_platform_win32_show.c)
+  target_link_libraries(test_platform_win32_show PRIVATE engine_platform)
+  nayla_target_warnings(test_platform_win32_show)
+  add_test(NAME unit/platform_win32_show COMMAND test_platform_win32_show)
+  set_tests_properties(unit/platform_win32_show PROPERTIES TIMEOUT 60)
+endif()
+
 # Stateless conformance (PLATFORM-100..102; PLAT-INV-6, -7, -8, -13). Never
 # skips (PLATFORM-101). The helper thread needs pthreads on POSIX hosts.
 find_package(Threads REQUIRED)

@@ -278,19 +278,19 @@ static int check_sizes_refused(Platform *platform, const PlatformWindowDesc *des
 
 /* A size the window system cannot represent is refused up front, never wrapped
  * or truncated (PLATFORM-042, edge case 22), and before anything is allocated
- * (PLATFORM-041). 0x80000000 is beyond both Linux
- * backends and Win32, so it runs on the inherited window system. 65536 is beyond X11's
- * 16-bit sizes only (Wayland can represent it), so x11 is forced for it; a
- * wrap to 0 there would kill the process through Xlib's default error handler.
- * Skips what has no reachable window system, since platform_init fails first. */
+ * (PLATFORM-041). 0x80000000 is beyond both Linux backends and Win32, so it
+ * runs on the inherited window system. 65536 is beyond X11's 16-bit sizes only
+ * (Wayland can represent it), so x11 is forced for it; a wrap to 0 there would
+ * kill the process through Xlib's default error handler. Skips what has no
+ * reachable window system, since platform_init fails first. */
 static int test_oversize_window_is_refused(void) {
     Platform *platform = NULL;
     if (platform_init(&platform, NULL, NULL) != ENGINE_RESULT_SUCCESS) {
         fprintf(stderr, "skip: no window system reachable; oversize window size not exercised\n");
         return 0;
     }
-    const PlatformWindowDesc beyond_both[] = {{"smoke", 0x80000000u, 100, 0}, {"smoke", 100, 0x80000000u, 0}};
-    int failed = check_sizes_refused(platform, beyond_both, 2);
+    const PlatformWindowDesc beyond_all[] = {{"smoke", 0x80000000u, 100, 0}, {"smoke", 100, 0x80000000u, 0}};
+    int failed = check_sizes_refused(platform, beyond_all, 2);
     platform_shutdown(platform);   /* before the next platform_init (PLATFORM-036) */
 #if !defined(__linux__)
     return failed;

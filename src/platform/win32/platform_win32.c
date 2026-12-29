@@ -127,6 +127,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
             window_request_close(window);
             return 0;
         case WM_QUERYENDSESSION: /* logoff or shutdown: deferred until the application closes */
+            /* FALSE ends the queries, so every window is marked now (PLATFORM-043).
+             * A window still being created is not in the list yet. */
+            for (PlatformWindow *each = window->platform->windows; each; each = each->next) {
+                window_request_close(each);
+            }
             window_request_close(window);
             return FALSE;
         default:
@@ -238,10 +243,16 @@ static EngineResult title_to_utf16(const EngineAllocator *allocator, const Engin
     EngineResult result = ENGINE_RESULT_NOT_SUPPORTED;
     wchar_t *wide = NULL;
     /* The conversion counts in int, terminator included. */
-    int length = strlen(utf8) < INT_MAX ? MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0) : 0;
-    if (length <= 0) {
-        ENGINE_LOG_ERROR(logger, "Platform", "platform_window_create: the title cannot be converted to UTF-16");
+    int length = 0;
+    if (strlen(utf8) >= INT_MAX) {
+        ENGINE_LOG_ERROR(logger, "Platform", "platform_window_create: the title is too long");
     } else {
+        length = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+        if (length == 0) {
+            log_os_error(logger, "MultiByteToWideChar", GetLastError());
+        }
+    }
+    if (length > 0) {
         wide = engine_alloc(allocator, (size_t)length * sizeof *wide, _Alignof(wchar_t));
         if (!wide) {
             result = ENGINE_RESULT_OUT_OF_MEMORY;
@@ -253,7 +264,6 @@ static EngineResult title_to_utf16(const EngineAllocator *allocator, const Engin
             result = ENGINE_RESULT_SUCCESS;
         }
     }
-    (void)logger;
     engine_free(allocator, utf8);
     *out_title = wide;
     return result;
@@ -350,8 +360,13 @@ EngineResult platform_window_create(PlatformWindow **out_window,
         engine_free(resolved, window);
         return ENGINE_RESULT_NOT_SUPPORTED;
     }
-    /* SW_SHOW: a launcher's STARTUPINFO can override the first SW_SHOWNORMAL. */
+    /* A process's first ShowWindow ignores its argument when the launcher gave a
+     * STARTUPINFO, which may say SW_HIDE; later calls obey (PLATFORM-041).
+     * https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindow */
     ShowWindow(hwnd, SW_SHOW);
+    if (!IsWindowVisible(hwnd)) {
+        ShowWindow(hwnd, SW_SHOW);
+    }
     window_sync_size(window);
     window->creating = false;
 
