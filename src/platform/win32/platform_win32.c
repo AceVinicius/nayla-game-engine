@@ -128,11 +128,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
             return 0;
         case WM_QUERYENDSESSION: /* logoff or shutdown: deferred until the application closes */
             /* FALSE ends the queries, so every window is marked now (PLATFORM-043).
-             * A window still being created is not in the list yet. */
+             * https://learn.microsoft.com/en-us/windows/win32/shutdown/wm-queryendsession */
             for (PlatformWindow *each = window->platform->windows; each; each = each->next) {
                 window_request_close(each);
             }
-            window_request_close(window);
             return FALSE;
         default:
             break;
@@ -304,6 +303,17 @@ static void window_destroy_os(const PlatformWindow *window) {
     }
 }
 
+static void window_unlink(PlatformWindow *window) {
+    if (window->prev) {
+        window->prev->next = window->next;
+    } else {
+        window->platform->windows = window->next;
+    }
+    if (window->next) {
+        window->next->prev = window->prev;
+    }
+}
+
 EngineResult platform_window_create(PlatformWindow **out_window,
                                     Platform *platform,
                                     const EngineAllocator *allocator,
@@ -344,6 +354,14 @@ EngineResult platform_window_create(PlatformWindow **out_window,
     if (desc->flags & PLATFORM_WINDOW_RESIZABLE) {
         style = WS_OVERLAPPEDWINDOW;
     }
+    /* Linked before the OS calls, so a session query delivered during them finds
+     * this window too (PLATFORM-043). `creating` keeps its events out. */
+    window->next = platform->windows;
+    if (platform->windows) {
+        platform->windows->prev = window;
+    }
+    platform->windows = window;
+
     /* Created hidden at the default size: the DPI is known only once the window
      * is on a monitor. window_proc stores the handle in window->hwnd. */
     HWND hwnd = CreateWindowExW(0, window_class_name, title, style, CW_USEDEFAULT, CW_USEDEFAULT,
@@ -352,11 +370,13 @@ EngineResult platform_window_create(PlatformWindow **out_window,
     engine_free(resolved, title);
     if (!hwnd) {
         log_os_error(platform->logger, "CreateWindowExW", error);
+        window_unlink(window);
         engine_free(resolved, window);
         return ENGINE_RESULT_NOT_SUPPORTED;
     }
     if (!window_set_client_size(window, style, desc->width, desc->height)) {
         window_destroy_os(window);
+        window_unlink(window);
         engine_free(resolved, window);
         return ENGINE_RESULT_NOT_SUPPORTED;
     }
@@ -370,11 +390,6 @@ EngineResult platform_window_create(PlatformWindow **out_window,
     window_sync_size(window);
     window->creating = false;
 
-    window->next = platform->windows;
-    if (platform->windows) {
-        platform->windows->prev = window;
-    }
-    platform->windows = window;
     *out_window = window;
     return ENGINE_RESULT_SUCCESS;
 }
@@ -387,15 +402,7 @@ void platform_window_destroy(PlatformWindow *window) {
     const EngineAllocator *allocator = window->allocator;
 
     window_destroy_os(window);
-
-    if (window->prev) {
-        window->prev->next = window->next;
-    } else {
-        platform->windows = window->next;
-    }
-    if (window->next) {
-        window->next->prev = window->prev;
-    }
+    window_unlink(window);
     platform_queue_purge_window(&platform->queue, window);
     engine_free(allocator, window);
 }

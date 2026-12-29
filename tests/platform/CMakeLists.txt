@@ -19,13 +19,16 @@ target_link_libraries(test_platform_smoke PRIVATE engine_platform)
 nayla_target_warnings(test_platform_smoke)
 add_test(NAME unit/platform_smoke COMMAND test_platform_smoke)
 
-# A launcher that hides the first window (PLATFORM-041). Win32 only.
+# Win32 only: a launcher that hides the first window (PLATFORM-041), and the
+# end-of-session query (PLATFORM-043).
 if(NAYLA_PLATFORM_BACKEND STREQUAL "win32")
-  add_executable(test_platform_win32_show test_platform_win32_show.c)
-  target_link_libraries(test_platform_win32_show PRIVATE engine_platform)
-  nayla_target_warnings(test_platform_win32_show)
-  add_test(NAME unit/platform_win32_show COMMAND test_platform_win32_show)
-  set_tests_properties(unit/platform_win32_show PROPERTIES TIMEOUT 60)
+  foreach(case show session)
+    add_executable(test_platform_win32_${case} test_platform_win32_${case}.c)
+    target_link_libraries(test_platform_win32_${case} PRIVATE engine_platform)
+    nayla_target_warnings(test_platform_win32_${case})
+    add_test(NAME unit/platform_win32_${case} COMMAND test_platform_win32_${case})
+    set_tests_properties(unit/platform_win32_${case} PROPERTIES TIMEOUT 60)
+  endforeach()
 endif()
 
 # Stateless conformance (PLATFORM-100..102; PLAT-INV-6, -7, -8, -13). Never
