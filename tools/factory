@@ -686,12 +686,14 @@ cmd_pr_answer() {
 # checked out in a worktree stay; remote branches and worktrees are not touched.
 cmd_cleanup() {
     [ $# -eq 0 ] || die "usage: factory cleanup"
-    git -C "$PROJECT_DIR" fetch -q origin main \
+    # Into the tracking ref by name: the configured refspec may not cover main.
+    git -C "$PROJECT_DIR" fetch -q origin +refs/heads/main:refs/remotes/origin/main \
         || { echo "cleanup: cannot fetch origin/main, nothing deleted"; return 1; }
     local rc=0 merged number oid heads=() fetch=()
-    merged="$(gh_q pr list --repo "$REPO" --state merged --base main --limit 1000 \
-        --json number,headRefOid,isCrossRepository \
-        -q '.[] | select(.isCrossRepository == false) | "\(.number) \(.headRefOid)"')" \
+    # Every page: `gh pr list` stops at a limit without saying so.
+    merged="$(gh_q api --paginate "repos/$REPO/pulls?state=closed&base=main&per_page=100" \
+        -q '.[] | select(.merged_at != null and .head.repo.full_name == .base.repo.full_name)
+            | "\(.number) \(.head.sha)"')" \
         || { echo "cleanup: cannot list merged PRs (gh failed)"; merged=""; rc=1; }
     while read -r number oid; do
         is_number "$number" && [[ "$oid" =~ ^[0-9a-f]{40}$ ]] || continue
