@@ -1,5 +1,5 @@
 #!/bin/bash
-# factory: agent-facing build, test and PR commands with short output.
+# factory: agent-facing build, test, PR and branch commands with short output.
 # Contract: .claude/rules/tooling.md. Every command prints a summary, not logs.
 
 set -uo pipefail
@@ -680,6 +680,52 @@ cmd_pr_answer() {
     echo "PR $pr: ${#ids[@]} thread(s) answered and resolved"
 }
 
+# Deletes the local branches that are all on origin/main or in the head of a PR
+# merged into main from this repository. Only numbers and OIDs are read from gh.
+# Unknown is not merged: the branch stays and the exit is 1. main and branches
+# checked out in a worktree stay; remote branches and worktrees are not touched.
+cmd_cleanup() {
+    [ $# -eq 0 ] || die "usage: factory cleanup"
+    # Into the tracking ref by name: the configured refspec may not cover main.
+    git -C "$PROJECT_DIR" fetch -q origin +refs/heads/main:refs/remotes/origin/main \
+        || { echo "cleanup: cannot fetch origin/main, nothing deleted"; return 1; }
+    local rc=0 merged number oid heads=() fetch=()
+    # Every page: `gh pr list` stops at a limit without saying so.
+    merged="$(gh_q api --paginate "repos/$REPO/pulls?state=closed&base=main&per_page=100" \
+        -q '.[] | select(.merged_at != null and .head.repo.full_name == .base.repo.full_name)
+            | "\(.number) \(.head.sha)"')" \
+        || { echo "cleanup: cannot list merged PRs (gh failed)"; merged=""; rc=1; }
+    while read -r number oid; do
+        is_number "$number" && [[ "$oid" =~ ^[0-9a-f]{40}$ ]] || continue
+        heads+=("$oid")
+        git -C "$PROJECT_DIR" cat-file -e "$oid^{commit}" 2>/dev/null || fetch+=("pull/$number/head")
+    done <<<"$merged"
+    [ ${#fetch[@]} -eq 0 ] || git -C "$PROJECT_DIR" fetch -q --no-tags origin "${fetch[@]}" \
+        || { echo "cleanup: cannot fetch merged PR heads"; rc=1; }
+    local branches name tip tree left
+    branches="$(git -C "$PROJECT_DIR" for-each-ref \
+        --format='%(refname:lstrip=2) %(objectname) %(worktreepath)' refs/heads)" \
+        || die "cleanup: cannot list branches"
+    while read -r name tip tree; do
+        [ "$name" != main ] && [ -z "$tree" ] || continue
+        # Empty: the tip is reachable from one of these. A head that could not be
+        # fetched is ignored, so it vouches for nothing.
+        if ! left="$(git -C "$PROJECT_DIR" rev-list --ignore-missing -n 1 "$tip" \
+            --not refs/remotes/origin/main ${heads[@]+"${heads[@]}"})"; then
+            echo "kept $name: could not be checked (git rev-list failed)"; rc=1
+        elif [ -z "$left" ]; then
+            if git -C "$PROJECT_DIR" branch -q -D "$name"; then
+                echo "deleted $name (was $tip)"
+            else
+                echo "kept $name: git refused to delete it"; rc=1
+            fi
+        else
+            echo "kept $name: not merged"
+        fi
+    done <<<"$branches"
+    return $rc
+}
+
 cmd_status() {
     local type dir
     for type in debug release sanitize; do
@@ -766,6 +812,7 @@ case "${1:-status}" in
     issue) shift; cmd_issue "$@" ;;
     gate) shift; cmd_gate "$@" ;;
     attest) shift; cmd_attest "$@" ;;
+    cleanup) shift; cmd_cleanup "$@" ;;
     status) cmd_status ;;
-    *) die "usage: factory {check [--ref <ref>]|prove|pr-wait|pr-comments|pr-answer|gate|attest|issue|rule|toc|build|test|status}" ;;
+    *) die "usage: factory {check [--ref <ref>]|prove|pr-wait|pr-comments|pr-answer|gate|attest|issue|rule|toc|build|test|cleanup|status}" ;;
 esac
