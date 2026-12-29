@@ -13,6 +13,7 @@ Use `tools/factory` for routine operations:
 - `pr-comments <pr>`: threads to answer or fix.
 - `pr-answer <pr> <id> fixed <sha>|declined "<reason>" ...`: reply to and resolve Copilot threads.
 - `issue <n>`: title, state, body of an owner's issue, warns on criteria without `Proof:`; use instead of `gh issue view`.
+- `cleanup`: delete local branches that are all on `origin/main` or in the head of a merged PR (not `main`, not checked out); prints each hash, keeps the rest; exit 1 if something could not be checked.
 - `status`: build directories, generator, branch.
 
 The repository is public. Trusted: the owner, and Copilot (exact login) for reviews and comments. `issue`, `pr-comments` and `pr-wait` print no other user's text, only a count.

@@ -59,7 +59,7 @@ Never attest without that `READY` on that commit.
 ## 6. Finish
 Ready means `pr-wait` exits 0 and the reviewer says `READY`. Never start a task whose dependency is unmerged.
 
-Remove the worktree of a merged task (from this session or an earlier one) with `git worktree remove` (without `--force`; if it refuses, report what is left in it).
+Remove the worktree of a merged task (from this session or an earlier one) with `git worktree remove` (without `--force`; if it refuses, report what is left in it). Then run `tools/factory cleanup`.
 
 **Goal check**: a goal is due when `gh issue list --author <owner> --state open --search '"Parent: #<goal>" in:body'` succeeds and prints nothing, and the same search with `--state closed` prints at least one task (a merged PR closes its task). A failed command is unknown, not empty. Then spawn `reviewer` once with the goal number. Gaps → `task-planner` creates the missing tasks, then a `reviewer` "Task check" on them as in `/refine`. No gaps → comment the evidence on the goal issue and close it.
 
