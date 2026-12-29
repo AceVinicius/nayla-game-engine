@@ -57,55 +57,41 @@
 #define PLAT14_VAR "^[A-Za-z_][A-Za-z0-9_ *]*[ *][*]?[A-Za-z_][A-Za-z0-9_]*(\\[[^]]*\\])*[[:space:]]*(=[^;]*)?[;,]"
 #define PLAT14_FP "^[A-Za-z_][A-Za-z0-9_ *]*\\([[:space:]]*\\*[[:space:]]*(const[[:space:]]+)?[A-Za-z_]"
 
-/* Reduces each "path:line:text" hit to its declarators: removes string
- * literals, comments, {...} initializers, each "= value" and a function
- * pointer's parameter list. */
-#define DECLARATORS \
-    " | sed -E 's/\"[^\"]*\"//g" \
-    "; s#(:[0-9]+:)[[:space:]]*[*]([[:space:]]([^*]|[*]+[^*/])*)?([*]*/)?#\\1#" \
-    "; s#/[*]([^*]|[*]+[^*/])*[*]+/##g; s#//.*##; s#/[*].*##" \
-    "; s/[{][^{}]*[}]//g; s/=[^,;]*//g; s/[)][[:space:]]*[(][^()]*[)]/)/g'"
-/* Drops immutable declarators, typedefs and bare struct/union/enum forward
- * declarations. A line still holding a "," declares several and is never
- * exempt. A declarator is const when it has no "*" and a "const", or when
- * "*const" follows its last "*" (the pointer itself); "static const char *p"
- * keeps its pointer mutable, so it is flagged. Anchored after the line number,
- * so a path cannot exempt a hit. */
-#define MUTABLE_ONLY \
-    " | grep -vE ':[0-9]+:[^*,]*\\bconst\\b[^*,]*$|:[0-9]+:[^,]*\\*[[:space:]]*const\\b[^*,]*$" \
-    "|:[0-9]+:.*\\btypedef\\b|:[0-9]+:(struct|union|enum)[[:space:]]+[A-Za-z_0-9]+[[:space:]]*;'"
-
 /* File-scope state (CLAUDE.md invariant #5): a column-0 non-const variable.
- * See the PLAT-INV-14 rows for the heuristic's limits. */
+ * See the PLAT-INV-14 rows for what the pipeline exempts. */
 #define NO_FILE_STATE(label, dir) \
     {label, \
      "grep -rnE --include='*.c' --include='*.m' --include='*.h'" \
-     " -e '" PLAT14_VAR "' -e '" PLAT14_FP "' " dir DECLARATORS MUTABLE_ONLY}
-
-/* The ALLOC-INV-10 and LOG-INV-5 hits that are mutable objects. The second
- * pattern match drops hits that were only in a comment; the last grep drops
- * functions, whose name touches its "(". */
-#define STATE_FILTER(pat) \
-    DECLARATORS " | grep -E ':[0-9]+:.*" pat "'" MUTABLE_ONLY \
-    " | grep -vE ':[0-9]+:[^(]*[A-Za-z0-9_][(]'"
-/* Proves the filter on samples of one type: each flagged line is reported,
- * none of the others is. */
-#define STATE_GUARDS(name, pat, type) \
-    {"guard: " name " flags mutable state", \
-     "test \"$(printf '%s\\n' 'a.c:1:static const " type " *saved ='" \
-     " 'a.c:2:static " type " saved; // const' 'a.c:3:static " type " *saved; /* *const */'" \
-     " 'const/a.c:4:static " type " saved;'" \
-     " 'a.c:5: /* a */ static const " type " *saved;'" \
-     STATE_FILTER(pat) " | grep -c .)\" -ne 5"}, \
-    {"guard: " name " passes immutable state, functions and comments", \
-     "printf '%s\\n' 'a.c:1:static const " type " object = {'" \
-     " 'a.c:2:static const " type " *const saved = 0;' 'a.c:3: * a static const " type "'" \
-     " 'a.c:4:// static " type " saved;' 'a.c:5:static const " type " *get(void) {'" \
-     STATE_FILTER(pat)}
+     " -e '" PLAT14_VAR "' -e '" PLAT14_FP "' " dir \
+     " | sed -E 's/\"[^\"]*\"//g; s/[{][^{}]*[}]//g; s/=[^,;]*//g; s/[)][[:space:]]*[(][^()]*[)]/)/g'" \
+     " | grep -vE ':[0-9]+:[^*,]*\\bconst\\b[^*,]*$|:[0-9]+:[^,]*\\*[[:space:]]*const\\b[^*,]*$" \
+     "|:[0-9]+:.*\\btypedef\\b|:[0-9]+:(struct|union|enum)[[:space:]]+[A-Za-z_0-9]+[[:space:]]*;'"}
 
 #define ALLOC_CALLS "\\b(malloc|calloc|realloc|aligned_alloc|free)\\s*\\("
 #define ALLOC_STATE "\\bstatic\\b[^(]*Allocator"
 #define LOG_STATE "\\bstatic\\b[^(]*(EngineLogger|EngineLogSink|EngineLogLevel)"
+/* The rows on the two patterns above exempt any line with "const", so a mutable
+ * pointer to const passes them. This one matches such a declarator: after its
+ * last "*" comes the name, not "const", then the end of the declarator or of the
+ * line (a wrapped initializer). A function's name is followed by "(". */
+#define MUTABLE_PTR(types) "\\bstatic\\b[^(=;]*(" types ")[A-Za-z0-9_ *]*" \
+    "\\*[[:space:]]*((volatile|restrict)[[:space:]]+)?[A-Za-z_][A-Za-z0-9_]*(\\[[^]]*\\])*" \
+    "[[:space:]]*([=;,/]|$|__attribute__)"
+#define ALLOC_PTR MUTABLE_PTR("Allocator")
+#define LOG_PTR MUTABLE_PTR("EngineLogger|EngineLogSink|EngineLogLevel")
+/* "*const" at the end of a line has its name on the next one. */
+#define PTR_HITS(pat) " | grep -E '" pat "' | grep -vE '\\*[[:space:]]*const[[:space:]]*$'"
+/* Proves the pattern on samples of one type: each flagged line is reported,
+ * none of the others is. */
+#define PTR_GUARDS(pat, type) \
+    {"guard: mutable pointer to " type " is flagged", \
+     "test \"$(printf '%s\\n' 'static const " type " *saved =' 'static const " type " *saved;'" \
+     " 'static " type " const *saved = 0;' 'static const " type " *const *saved;'" \
+     " '    static const " type "* saved[2] = {0};'" PTR_HITS(pat) " | grep -c .)\" -ne 5"}, \
+    {"guard: const " type " declarations and functions are not flagged", \
+     "printf '%s\\n' 'static const " type " object = {' 'static const " type " *const saved = 0;'" \
+     " 'static const " type " *const' 'static const " type " *get(void) {'" \
+     " 'static void use(const " type " *a);' ' * returns a static const " type "'" PTR_HITS(pat)}
 /* grep -v matches the file path prefix of each "path:line:text" hit. */
 #define NOT_IN(file) " | grep -v " file
 
@@ -206,15 +192,18 @@ static const Check checks[] = {
      "grep '#include' '" NAYLA_CORE_SRC_DIR "/allocator.h'" NOT_IN("stddef.h")},
     {"ALLOC-INV-9: no surviving allocator function-pointer names",
      "grep -rE 'engine_alloc_fn|engine_free_fn|engine_set_allocators' " BOTH},
-    /* \bstatic\b does not match static_assert; STATE_FILTER allows the
+    /* \bstatic\b does not match static_assert; `grep -v const` allows the
      * sanctioned static const singletons. Matched on "Allocator" because
      * every allocator type name contains it. [^(]* requires the type to come
      * before any "(", so static helper functions taking the type as a
      * parameter are not mistaken for mutable globals. */
     PATTERN_GUARD("ALLOC-INV-10", "-e '" ALLOC_STATE "'"),
-    STATE_GUARDS("ALLOC-INV-10", ALLOC_STATE, "EngineAllocator"),
     {"ALLOC-INV-10: no file-scope mutable allocator state",
-     "grep -rnE '" ALLOC_STATE "' " ENGINE_DIRS STATE_FILTER(ALLOC_STATE)},
+     "grep -rE '" ALLOC_STATE "' " ENGINE_DIRS NOT_IN("const")},
+    PATTERN_GUARD("ALLOC-INV-10 pointer", "-e '" ALLOC_PTR "'"),
+    PTR_GUARDS(ALLOC_PTR, "EngineAllocator"),
+    {"ALLOC-INV-10: no mutable static pointer to an allocator",
+     "grep -rh static " ENGINE_DIRS PTR_HITS(ALLOC_PTR)},
 
     NO_STREAM("printf", "\\bprintf\\s*\\("),
     NO_STREAM("fprintf", "\\bfprintf\\s*\\("),
@@ -248,9 +237,14 @@ static const Check checks[] = {
      "grep -rE '_last_error|_get_error' " BOTH},
 
     PATTERN_GUARD("LOG-INV-5", "-e '" LOG_STATE "'"),
-    STATE_GUARDS("LOG-INV-5", LOG_STATE, "EngineLogSink"),
     {"LOG-INV-5: no file-scope mutable logger state",
-     "grep -rnE '" LOG_STATE "' " ENGINE_DIRS STATE_FILTER(LOG_STATE)},
+     "grep -rE '" LOG_STATE "' " ENGINE_DIRS NOT_IN("const")},
+    PATTERN_GUARD("LOG-INV-5 pointer", "-e '" LOG_PTR "'"),
+    PTR_GUARDS(LOG_PTR, "EngineLogger"),
+    PTR_GUARDS(LOG_PTR, "EngineLogSink"),
+    PTR_GUARDS(LOG_PTR, "EngineLogLevel"),
+    {"LOG-INV-5: no mutable static pointer to a logger type",
+     "grep -rh static " ENGINE_DIRS PTR_HITS(LOG_PTR)},
     /* Repo-wide, but C sources only: docs and tasks discuss these names in
      * prose, and this file names them to check for them. */
     {"LOG-INV-5: no global logger symbols anywhere in C source",
@@ -302,10 +296,18 @@ static const Check checks[] = {
     /* PLAT-INV-14: a file-scope variable is a column-0 declaration with no "("
      * before the name, ending in ";" or ",", and a function-pointer variable is
      * a column-0 "(*name". .c, .m and .h are scanned: a backend-private header
-     * can carry state into every file that includes it. MUTABLE_ONLY allows
-     * static const. Heuristic: an indented or multi-line file-scope declaration
-     * is not seen. */
+     * can carry state into every file that includes it. The second grep drops
+     * const and typedef lines (static const is allowed) and bare struct/union/
+     * enum forward declarations. Heuristic: an indented or multi-line file-scope
+     * declaration is not seen. */
     PATTERN_GUARD("PLAT-INV-14", "-e '" PLAT14_VAR "' -e '" PLAT14_FP "'"),
+    /* sed first removes what cannot qualify a declarator: string literals,
+     * {...} initializers, each "= value", and a function pointer's parameter
+     * list. What remains is checked as ONE declarator: a line still holding a
+     * "," declares several and is never exempt, so each declarator's constness
+     * counts on its own. A declarator is const when it has no "*" and a
+     * "const", or when "*const" follows its last "*" (the pointer itself);
+     * "static const char *p" keeps its pointer mutable, so it is flagged. */
     NO_FILE_STATE("PLAT-INV-14: no file-scope non-const variable under src/platform (.c, .m, .h)", PLAT_DIR),
     NO_FILE_STATE("no file-scope non-const variable under src/gpu (.c, .m, .h)", GPU),
 };
