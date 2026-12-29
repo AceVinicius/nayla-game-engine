@@ -10,5 +10,8 @@ add_subdirectory(integration)
 # Platform header checks
 add_subdirectory(platform)
 
+# GPU header checks
+add_subdirectory(gpu)
+
 # Architecture tests
 add_subdirectory(architecture)
