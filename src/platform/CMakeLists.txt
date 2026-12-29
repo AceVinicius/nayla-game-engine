@@ -34,8 +34,7 @@ elseif(NAYLA_PLATFORM_BACKEND STREQUAL "linux")
     ${_nayla_backend_dir}/x11.c
     ${_nayla_backend_dir}/wayland.c)
 else()
-  # win32 has no window system yet: it uses the stub lifecycle until #34.
-  list(APPEND _nayla_backend_sources ${_nayla_common_dir}/platform_stub.c)
+  list(APPEND _nayla_backend_sources ${_nayla_backend_dir}/platform_win32.c)
 endif()
 
 # ADR-012 follow-up 2: the Linux backend's client libraries and the wayland-scanner
@@ -104,6 +103,10 @@ if(NAYLA_PLATFORM_BACKEND STREQUAL "macos")
   # default (Xcode's CLANG_ENABLE_OBJC_ARC) cannot switch it on.
   target_compile_options(${_nayla_backend_target} PRIVATE $<$<COMPILE_LANGUAGE:OBJC>:-fno-objc-arc>)
   target_link_libraries(${_nayla_backend_target} PRIVATE "-framework AppKit")
+endif()
+
+if(NAYLA_PLATFORM_BACKEND STREQUAL "win32")
+  target_link_libraries(${_nayla_backend_target} PRIVATE user32)
 endif()
 
 if(NAYLA_PLATFORM_BACKEND STREQUAL "linux")

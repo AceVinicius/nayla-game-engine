@@ -219,16 +219,6 @@ jobs:
             exit 1
           fi
 
-      # Whether this runner can create a real window (#98). Gating until #34
-      # replaces it with contract/platform_window.
-      - name: Win32 window probe
-        shell: cmd
-        run: |
-          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set "VS=%%i"
-          call "%VS%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
-          cl /nologo /W4 /WX /utf-8 /Fo"%RUNNER_TEMP%\probe.obj" /Fe"%RUNNER_TEMP%\probe.exe" tools\ci\win32-window-probe.c user32.lib || exit /b 1
-          "%RUNNER_TEMP%\probe.exe"
-
       - name: Install CMake
         run: |
           python -m venv "$RUNNER_TEMP/tools"
@@ -248,22 +238,14 @@ jobs:
           printf '%s\n' "$info" | grep -qx 'set(CMAKE_C_COMPILER_ID "MSVC")' \
             || { echo "the C compiler is not MSVC"; exit 1; }
 
-      # The win32 backend is a stub until #34, so the window suite cannot run:
-      # the job declares it (PLATFORM-101) and requires that it is the only
-      # skipped test. #34 removes the variable and the skip check.
+      # No headless declaration (PLATFORM-101): contract/platform_window must run
+      # on the runner's window session. Its own run prints which system it used.
       - name: Build and test (Debug, Release)
-        env:
-          NAYLA_TEST_NO_DISPLAY: "1"
         run: |
           for config in Debug Release; do
             cmake --build build --config "$config" --parallel
-            log="$RUNNER_TEMP/ctest-$config.log"
-            ctest --test-dir build -C "$config" --output-on-failure | tee "$log"
-            skipped="$(tr -d '\r' < "$log" | sed -n '/did not run:/,/^$/s/^[[:space:]]*[0-9][0-9]* - //p')"
-            if [ "$skipped" != "contract/platform_window (Skipped)" ]; then
-              echo "expected contract/platform_window to be the only test that did not run, got: $skipped"
-              exit 1
-            fi
+            ctest --test-dir build -C "$config" -R contract/platform_window -V
+            ctest --test-dir build -C "$config" --output-on-failure
           done
 
   # The one check to require: every other job must be listed in `needs` and
