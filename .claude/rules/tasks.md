@@ -8,7 +8,7 @@ paths:
 A task is a GitHub issue created from the `Task` template. It defines:
 - primary agent;
 - required/optional context, citing spec **rule IDs or sections**, not whole documents;
-- dependencies (also as GitHub "blocked by" links);
+- dependencies (also as GitHub "blocked by" links), under `## Dependencies`: list items starting with `#N`, or `None` alone or followed by `.` or `(a note)`, which must not name a blocker. `tools/factory ready` skips an issue it cannot read;
 - objective;
 - requirements;
 - acceptance criteria, each with its proof (this is the test plan);

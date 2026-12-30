@@ -13,7 +13,7 @@ Use `tools/factory` for routine operations:
 - `pr-comments <pr>`: threads to answer or fix.
 - `pr-answer <pr> <id> fixed <sha>|declined "<reason>" ...`: reply to and resolve Copilot threads.
 - `issue <n>`: title, state, body of an owner's issue, warns on criteria without `Proof:`; use instead of `gh issue view`.
-- `claim|release <n>`: this session's local lock on issue `n`, shared by all worktrees; exit 3: another live session holds it. A dead session's claim can be taken. The owner is `CLAUDE_PID` (in a terminal: `FACTORY_OWNER_PID=$$`).
+- `claim|release <n>`: this session's local lock on issue `n`, shared by all worktrees; exit 3: another live session holds it. A dead session's claim can be taken. The owner is `CLAUDE_PID` (in a terminal, set it per command, never `export` it: `FACTORY_OWNER_PID=$$ tools/factory claim 7`).
 - `ready [--goals]`: issues that can start now (dependencies closed, no open PR, unclaimed), best first; `--goals`: goals due for their check. Anything unknown is not ready.
 - `cleanup`: delete local branches that are all on `origin/main` or in the head of a merged PR (not `main`, not checked out); prints each hash, keeps the rest; exit 1 if something could not be checked.
 - `status`: build directories, generator, branch.

@@ -2,7 +2,8 @@
 # queue: run /next-task for every ready issue, each in a fresh headless session,
 # up to N at once. PRs that pass `tools/factory gate` are squash-merged here, one
 # at a time; the others wait for the owner's merge while other issues go on. A PR
-# that fell behind main is updated and checked again.
+# that fell behind main is updated and checked again. A restart forgets that the
+# queue updated a PR: without a new second review it then goes to the owner.
 #
 # usage: tools/queue [-j N] [max-sessions]   (default -j 1, 20), from a clean
 # checkout of main. One log per session and per pr-wait in <git dir>/queue-logs.
@@ -18,6 +19,7 @@ FACTORY="$PROJECT_DIR/tools/factory"
 REPO="${FACTORY_REPO:-AceVinicius/nayla-game-engine}"
 OWNER="${REPO%/*}"
 POLL="${QUEUE_POLL:-120}"
+RETRIES=5 # answers in a row that may be unknown before the owner is needed
 
 # Headless claude otherwise stops waiting for subagents after 10 minutes.
 export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0
@@ -57,6 +59,7 @@ STATE=() ISSUE=() FIXED=() REVIEW=() CONFLICT=()    # by PR number
 # STATE: "" to be checked, wait (pr-wait runs), auto, owner, fix/conflict/review
 # (needs that session), done, blocked.
 TRIED=() STATES_HELD=()  # by issue; by PR: another session holds its issue
+TRIES=() AFTER=()        # by PR: unknown answers; do not look before this second
 TRAIN=""                 # the auto PR being brought up to date and merged
 
 hold() { [ -z "${ISSUE[$1]}" ] || "$FACTORY" claim "${ISSUE[$1]}" >/dev/null; }
@@ -68,6 +71,16 @@ settle() {
     [ "$TRAIN" != "$1" ] || TRAIN=""
 }
 problem() { PROBLEM=1; settle "$1" blocked; say "PR $1 needs you: $2: https://github.com/$REPO/pull/$1"; }
+# retry <pr> <reason>: asked again after POLL seconds, a bounded number of times.
+retry() {
+    TRIES[$1]=$((${TRIES[$1]:-0} + 1))
+    if [ "${TRIES[$1]}" -ge "$RETRIES" ]; then
+        problem "$1" "$2"
+    else
+        say "PR $1: $2; trying again"
+        AFTER[$1]=$((SECONDS + POLL))
+    fi
+}
 for_owner() {
     settle "$1" owner
     say "PR $1 is ready: https://github.com/$REPO/pull/$1"
@@ -106,11 +119,16 @@ busy() {
 
 # Branches and skills come from main, so bring it up to date before a session.
 sync_main() {
-    [ "$(git -C "$PROJECT_DIR" branch --show-current)" = main ] || die "check out main first"
-    [ -z "$(git -C "$PROJECT_DIR" status --porcelain --untracked-files=no)" ] || die "main has uncommitted changes"
+    local why=""
+    if [ "$(git -C "$PROJECT_DIR" branch --show-current)" != main ]; then
+        why="check out main first"
+    elif [ -n "$(git -C "$PROJECT_DIR" status --porcelain --untracked-files=no)" ]; then
+        why="main has uncommitted changes"
     # Retried: a running session's fetch can hold a ref lock for a moment.
-    git -C "$PROJECT_DIR" pull -q --ff-only || { sleep 2; git -C "$PROJECT_DIR" pull -q --ff-only; } \
-        || die "cannot fast-forward main"
+    elif ! git -C "$PROJECT_DIR" pull -q --ff-only && ! { sleep 2; git -C "$PROJECT_DIR" pull -q --ff-only; }; then
+        why="cannot fast-forward main"
+    fi
+    [ -z "$why" ] || { say "$why" >&2; return 1; }
 }
 
 # start_session <pr or -> <issue or ->: false if no slot or no session is left.
@@ -127,7 +145,8 @@ start_session() {
     else
         prompt="/next-task pr $pr" name="pr-$pr"
     fi
-    sync_main
+    # No new session on a bad main; those that run finish.
+    sync_main || { HALT=1; return 1; }
     SESSIONS=$((SESSIONS + 1)) RUNNING=$((RUNNING + 1))
     spawn session "$pr" "$issue" "$name" session "$prompt"
     say "session $SESSIONS: $prompt (log: ${LOG[$!]})"
@@ -154,28 +173,33 @@ pr_view() {
 # Sets GATE_RC and GATE_OUT; anything but "auto" or "owner" is unknown.
 gate() {
     GATE_OUT="$("$FACTORY" gate "$@")"; GATE_RC=$?
-    case "$GATE_RC" in 0|3) ;; *) printf '%s\n' "$GATE_OUT"; die "cannot evaluate the gate for PR $1" ;; esac
+    case "$GATE_RC" in 0|3) return 0 ;; esac
+    printf '%s\n' "$GATE_OUT"
+    retry "$1" "cannot evaluate the gate"
+    return 1
 }
 
 # What follows from pr-wait's exit code.
 evaluate() {
     local pr="$1" rc="$2"
+    STATE[pr]="" # an unknown gate runs pr-wait again
     case "$rc" in
         0)
             if [ "${QUEUE_NO_AUTOMERGE:-0}" = 1 ]; then for_owner "$pr"; return; fi
-            gate "$pr"
+            gate "$pr" || return 0
             printf '%s\n' "$GATE_OUT"
             if [ "$GATE_RC" = 0 ]; then
-                STATE[pr]=auto REVIEW[pr]=""
+                TRIES[pr]=0 STATE[pr]=auto REVIEW[pr]=""
                 return
             fi
             # Updating the branch voided the second review of a PR that was auto:
             # a session reviews the new head, if nothing else holds it back.
             if [ "${REVIEW[pr]:-}" = 1 ]; then
+                gate "$pr" --class || return 0
                 REVIEW[pr]=""
-                gate "$pr" --class
-                [ "$GATE_RC" != 0 ] || { STATE[pr]=review; return; }
+                [ "$GATE_RC" != 0 ] || { TRIES[pr]=0 STATE[pr]=review; return; }
             fi
+            TRIES[pr]=0
             for_owner "$pr" ;;
         # Failing checks or open threads: next-task resumes exactly these.
         1|11)
@@ -200,7 +224,7 @@ update_branch() {
     if ! gh_q pr update-branch "$pr" --repo "$REPO"; then
         view="$(pr_view "$pr")" || view=""
         # A conflict is the next scan's to hand to a session.
-        case "$view" in "OPEN DIRTY "*) return 0 ;; esac
+        case "$view" in "OPEN DIRTY "*|"MERGED "*|"CLOSED "*) return 0 ;; esac
         problem "$pr" "GitHub could not update its branch"
         return 0
     fi
@@ -208,7 +232,7 @@ update_branch() {
     for i in $(seq 1 30); do
         view="$(pr_view "$pr")" || view=""
         case "$view" in
-            "OPEN DIRTY "*) return 0 ;;
+            "OPEN DIRTY "*|"MERGED "*|"CLOSED "*) return 0 ;;
             "OPEN "*) [ "${view##* }" = "$head" ] || { STATE[pr]=""; return 0; } ;;
         esac
         sleep "$TICK"
@@ -219,7 +243,7 @@ update_branch() {
 merge() {
     local pr="$1" view
     # Again, right before merging: the owner may have commented since.
-    gate "$pr"
+    gate "$pr" || return 0
     if [ "$GATE_RC" != 0 ]; then
         printf '%s\n' "$GATE_OUT"
         for_owner "$pr"
@@ -232,8 +256,9 @@ merge() {
     fi
     view="$(pr_view "$pr")" || view=""
     case "$view" in
-        "OPEN BEHIND "*|"OPEN DIRTY "*) ;; # main moved; the next scan handles it
-        *) problem "$pr" "it passed the gate but GitHub refused the merge" ;;
+        "OPEN BEHIND "*|"OPEN DIRTY "*|"MERGED "*) ;; # the next scan handles it
+        # Also an unknown state: GitHub recomputes it after the previous merge.
+        *) retry "$pr" "it passed the gate but GitHub refused the merge" ;;
     esac
 }
 
@@ -241,6 +266,7 @@ merge() {
 step_pr() {
     local pr="$1" view state mss head
     case "${STATE[pr]:-}" in done|blocked) return ;; esac
+    [ "$SECONDS" -ge "${AFTER[pr]:-0}" ] || return 0
     STATES_HELD[pr]=""
     busy "$pr" "${ISSUE[pr]:--}" && return
     view="$(pr_view "$pr")" || return 0
@@ -387,7 +413,7 @@ mkdir "$LOCK" 2>/dev/null || die "another queue is running (if not: rmdir $LOCK)
 trap 'kill_jobs; rmdir "$LOCK"' EXIT
 trap 'exit 130' INT TERM HUP
 mkdir -p "$LOGS" || die "cannot create $LOGS"
-sync_main
+sync_main || exit 2
 
 idle=0 last=""
 while :; do
@@ -418,7 +444,7 @@ done
 for pr in $PRS; do
     [ "${STATES_HELD[pr]:-}" != 1 ] || say "PR $pr left alone: another session holds issue ${ISSUE[pr]}"
 done
-[ "$HALT" = 0 ] || die "a session failed"
+[ "$HALT" = 0 ] || die "stopped starting sessions: see the failure above"
 [ "$PROBLEM" = 0 ] || stop "see above"
 [ "$LIMITED" = 0 ] || exit 0
 open="$(open_issues)" || die "cannot list issues"

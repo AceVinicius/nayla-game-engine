@@ -165,6 +165,22 @@ ready_goals_lists_due_goals() {
     rm "${FIX:?}/closed.20.json"
     listed ready --goals; want ""
 }
+# The convention of rules/tasks.md: "None" alone, or followed by "." or "(note)".
+ready_none_line_with_a_blocker_is_not_ready() {
+    local n=30 line out=""
+    for line in 'None' '- none' 'None. **Blocks #34** (Win32), which needs MSVC.' \
+        '- None (#79 also edits `tools/factory`, in other functions)' 'None (foundational task).' \
+        'None, except #5' 'None yet, blocked by #5' 'None. Blocked by #5.' 'None (after #5)' 'None besides #5'; do
+        n=$((n + 1))
+        issue "$n" "TASK: $n" "$(deps "$line")"
+    done | jq -s . >"$FIX/issues.json"
+    echo '[]' >"$FIX/prs.json"
+    listed ready; want "31 32 33 34 35 " || return 1
+    OUT="$(cat "$FIX/err")"
+    for n in 36 37 38 39 40; do
+        grep -q "issue $n skipped" "$FIX/err" || { fail "issue $n skipped without a word"; return 1; }
+    done
+}
 ready_unknown_is_not_ready() {
     local f
     world

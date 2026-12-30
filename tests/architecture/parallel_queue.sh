@@ -51,12 +51,26 @@ case "$1 $2" in
         if [ -f "$FIX/merge-when.$3" ] && [ -e "$FIX/$(cat "$FIX/merge-when.$3")" ]; then
             rm "${FIX:?}/merge-when.${3:?}"; echo "owner merged $3" >>"$FIX/events"; merge "$3"
         fi
+        if [ -e "$FIX/recomputing" ]; then
+            how="$(cat "$FIX/recomputing")"; rm "${FIX:?}/recomputing"
+            [ "$how" != empty ] || exit 1
+            edit --argjson n "$3" '(.prs[] | select(.number == $n)).mergeStateStatus = "UNKNOWN"'
+            reply --argjson n "$3" '.prs[] | select(.number == $n)'
+            edit --argjson n "$3" '(.prs[] | select(.number == $n)).mergeStateStatus = "CLEAN"'
+            exit 0
+        fi
         reply --argjson n "$3" '.prs[] | select(.number == $n)' ;;
     "pr merge")
-        if [ -e "$FIX/refuse" ]; then echo "GraphQL: real error from the merge" >&2; exit 1; fi
+        if [ -e "$FIX/refuse" ]; then echo refused >>"$FIX/events"; echo "GraphQL: real error from the merge" >&2; exit 1; fi
+        # One refusal; the next view is what GitHub says while it recomputes.
+        if [ -e "$FIX/refuse-once" ]; then
+            mv "$FIX/refuse-once" "$FIX/recomputing"; echo refused >>"$FIX/events"; exit 1
+        fi
         echo "queue merged $3 $*" >>"$FIX/events"; merge "$3" ;;
     "pr update-branch")
         echo "update $3" >>"$FIX/events"
+        # The owner merged it meanwhile: the head never moves.
+        if [ -e "$FIX/merged-on-update.$3" ]; then merge "$3"; exit 0; fi
         after=CLEAN
         if [ -e "$FIX/conflict.$3" ]; then after=DIRTY; rm "${FIX:?}/conflict.${3:?}"; fi
         edit --argjson n "$3" --arg s "$after" '(.prs[] | select(.number == $n)) |=
@@ -78,6 +92,10 @@ if [ -e "$FIX/hang" ]; then
     wait
 fi
 [ ! -e "$FIX/crash" ] || exit 1
+# await.<arg> holds a pattern: keep running until the queue has printed it.
+if [ -e "$FIX/await.$arg" ]; then
+    for _ in $(seq 1 100); do grep -q -- "$(cat "$FIX/await.$arg")" "$FIX/out" && break; sleep 0.05; done
+fi
 case "$arg" in
     "pr "*) n=$((${arg#pr } - 100)) ;;
     *) n="$arg" ;;
@@ -92,6 +110,7 @@ if [ -e "$FIX/barrier" ] && [[ "$arg" != pr* ]]; then
     if [ -e "$FIX/started.1" ] && [ -e "$FIX/started.2" ]; then echo "together $arg" >>"$FIX/events"; fi
 fi
 sleep 0.3
+[ ! -e "$FIX/dirty.$arg" ] || echo change >>notes
 case "$arg" in
     "pr "*)
         p="${arg#pr }"
@@ -118,8 +137,16 @@ unset CLAUDE_PID FACTORY_OWNER_PID FACTORY_ROOT QUEUE_NO_AUTOMERGE QUEUE_CLAUDE_
 STUB_FACTORY='#!/bin/bash
 real="$(dirname "$0")/factory.real"
 case "$1" in
-    pr-wait) echo "wait $2" >>"$FIX/events"; if [ -e "$FIX/fail.$2" ]; then rm "${FIX:?}/fail.${2:?}"; exit 1; fi; echo "PR $2: checks PASS" ;;
+    pr-wait) echo "wait $2" >>"$FIX/events"
+        if [ -e "$FIX/slow" ]; then for _ in $(seq 1 100); do [ -e "$FIX/started.2" ] && break; sleep 0.05; done; fi
+        if [ -e "$FIX/fail.$2" ]; then rm "${FIX:?}/fail.${2:?}"; exit 1; fi; echo "PR $2: checks PASS" ;;
     gate)
+        echo "gate $2" >>"$FIX/events"
+        # gate-fails.<pr> holds the number of the call that cannot be answered, or "all".
+        fails="$(cat "$FIX/gate-fails.$2" 2>/dev/null)"
+        if [ "$fails" = all ] || [ "$fails" = "$(grep -c "^gate $2\$" "$FIX/events")" ]; then
+            echo "gate: cannot read PR $2"; exit 2
+        fi
         head="$(jq -r --argjson n "$2" ".prs[] | select(.number == \$n) | .headRefOid" "$FIX/gh.json")"
         if [ -e "$FIX/owner.$2" ]; then echo "gate: owner"; exit 3; fi
         [ "${3:-}" = --class ] || [ "$(cat "$FIX/attest.$2" 2>/dev/null)" = "$head" ] || { echo "gate: owner"; exit 3; }
@@ -131,7 +158,7 @@ esac'
 world() {
     FIX="$WORK/$1" Q="$WORK/$1/repo"; export FIX; shift
     mkdir "$FIX" && git init -q --bare -b main "$FIX/origin.git" && git init -q -b main "$Q" && mkdir "$Q/tools" &&
-        cp "$ROOT/tools/queue" "$Q/tools/queue" && cp "$ROOT/tools/factory" "$Q/tools/factory.real" &&
+        cp "$ROOT/tools/queue" "$Q/tools/queue" && echo notes >"$Q/notes" && cp "$ROOT/tools/factory" "$Q/tools/factory.real" &&
         printf '%s\n' "$STUB_FACTORY" >"$Q/tools/factory" && chmod +x "$Q/tools/factory" &&
         git -C "$Q" add -A && git -C "$Q" commit -qm i && git -C "$Q" remote add origin "$FIX/origin.git" &&
         git -C "$Q" push -qu origin main || exit 1
@@ -246,6 +273,45 @@ failed_session_stops_the_queue() {
     queue
     is 2 && count 1 '^start'
 }
+# gate_outage <world> <call>: the gate fails once while the session for 2 runs.
+gate_outage() {
+    world "$1" 1:None 2:None
+    open_pr 1; : >"$FIX/slow"; echo "$2" >"$FIX/gate-fails.101"
+    echo 'cannot read PR 101' >"$FIX/await.2"
+    queue -j 2
+    is 0 && did '^end 2' && did '^queue merged 101' && did '^queue merged 102' && count 1 '^start 2$'
+}
+unknown_gate_after_the_checks_is_retried() { gate_outage "$1" 1; }
+unknown_gate_before_the_merge_is_retried() { gate_outage "$1" 2; }
+unknown_gate_is_retried_a_bounded_number_of_times() {
+    world "$1" 1:None
+    open_pr 1; echo all >"$FIX/gate-fails.101"
+    queue
+    is 1 && count 5 '^gate 101' && did_not '^queue merged'
+}
+unusable_main_lets_running_sessions_finish() {
+    world "$1" 1:None 2:None 3:None
+    : >"$FIX/barrier"; : >"$FIX/dirty.1"
+    echo 'uncommitted changes' >"$FIX/await.2"
+    queue -j 2
+    is 2 && did '^end 2' && did_not '^start 3'
+}
+# after_one_refusal <world> <what GitHub then answers>
+after_one_refusal() {
+    world "$1" 1:None
+    open_pr 1; echo "$2" >"$FIX/refuse-once"
+    queue
+    is 0 && before '^refused' '^queue merged 101'
+}
+unknown_state_after_a_refused_merge_is_retried() { after_one_refusal "$1" unknown; }
+unknown_view_after_a_refused_merge_is_retried() { after_one_refusal "$1" empty; }
+unknown_owner_merge_during_an_update_is_no_problem() {
+    world "$1" 1:None
+    open_pr 1; : >"$FIX/merged-on-update.101"
+    edit '(.prs[0]).mergeStateStatus = "BEHIND"'
+    queue
+    is 0 && did '^update 101' && did_not '^queue merged'
+}
 failed_checks_get_one_session() {
     world "$1" 1:None
     open_pr 1
@@ -273,7 +339,7 @@ refused_merge_keeps_the_real_error() {
     world "$1" 1:None
     open_pr 1; : >"$FIX/refuse"
     queue
-    is 1 && { grep -q 'GraphQL: real error from the merge' "$FIX/out" || fail "error hidden"; } && no_hints
+    is 1 && count 5 '^refused' && { grep -q 'GraphQL: real error from the merge' "$FIX/out" || fail "error hidden"; } && no_hints
 }
 failed_session_is_an_error() {
     world "$1" 1:None
@@ -310,7 +376,7 @@ interrupt_stops_every_session() {
 }
 
 status=0
-for t in $(declare -F | awk '{print $3}' | grep -E '^(a|parallel|serial|owner|conflict|failed|claimed|max|refused|usage|interrupt)_'); do
+for t in $(declare -F | awk '{print $3}' | grep -E '^(a|parallel|serial|owner|conflict|failed|claimed|max|refused|usage|interrupt|unknown|unusable)_'); do
     if ("$t" "$t"); then echo "ok   $t"; else echo "FAILED $t"; status=1; fi
 done
 exit $status

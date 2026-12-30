@@ -247,7 +247,7 @@ queue() {
 }
 queue "queue merges an auto PR" 0 0 yes
 queue "queue leaves an owner PR" 3 0 no
-queue "queue stops on an unknown gate" 2 2 no
+queue "queue gives up on an unknown gate" 2 1 no
 queue "queue with auto-merge off" 0 0 no 1
 # An unknown pr-wait result starts no session and merges nothing.
 for rc in 8 9 10 12; do
