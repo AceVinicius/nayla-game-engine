@@ -195,7 +195,10 @@ git init -q --bare "$WORK/origin.git" && git init -q "$Q" && git -C "$Q" symboli
 mkdir "$Q/tools" && cp "$ROOT/tools/queue" "$Q/tools/queue" || exit 1
 cat >"$Q/tools/factory" <<'STUB'
 #!/bin/bash
-[ "$1" = pr-wait ] && exit "$(cat "$FIX/ready")"
+case "$1" in
+    pr-wait) exit "$(cat "$FIX/ready")" ;;
+    claim|release|ready) exit 0 ;;
+esac
 case "$(cat "$FIX/gate")" in
     0) echo "gate: auto abc123" ;;
     3) echo "gate: owner"; exit 3 ;;
@@ -211,7 +214,14 @@ printf '%s\n' "$*" >>"$FIX/log"
 echo "hint: if you need to wait, use events"
 case "$1 $2" in
     "pr list") cat "$FIX/open" ;;
-    "pr view") : >"$FIX/open"; echo MERGED ;;
+    "pr view")
+        # An owner PR is merged by the owner while the queue waits.
+        echo >>"$FIX/views"
+        if { [ "$(cat "$FIX/gate")" = 3 ] || [ "$QUEUE_NO_AUTOMERGE" = 1 ]; } && [ "$(grep -c '' "$FIX/views")" -ge 2 ]; then
+            : >"$FIX/open"; echo "MERGED UNKNOWN abc123"
+        else
+            echo "OPEN CLEAN abc123"
+        fi ;;
     "pr merge") : >"$FIX/open" ;;
     "issue list") echo ;;
 esac
@@ -225,7 +235,7 @@ chmod +x "$WORK/bin/claude" || exit 1
 [ "$(command -v claude)" = "$WORK/bin/claude" ] || { echo "FAIL claude is not stubbed"; exit 1; }
 # queue <name> <gate exit> <queue exit> <yes|no: merges> [QUEUE_NO_AUTOMERGE]
 queue() {
-    rm -rf "${FIX:?}"; mkdir "$FIX"; echo 7 >"$FIX/open"; echo "$2" >"$FIX/gate"; echo "${6:-0}" >"$FIX/ready"
+    rm -rf "${FIX:?}"; mkdir "$FIX"; echo "7 task/7-x" >"$FIX/open"; echo "$2" >"$FIX/gate"; echo "${6:-0}" >"$FIX/ready"
     local rc merged=no
     QUEUE_NO_AUTOMERGE="${5:-0}" QUEUE_POLL=0 "$Q/tools/queue" >"$FIX/out" 2>&1; rc=$?
     # Any merge attempt counts; a wanted one must be exactly the pinned squash.

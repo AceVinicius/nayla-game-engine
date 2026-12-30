@@ -750,6 +750,167 @@ cmd_status() {
     echo "branch: $(git -C "$PROJECT_DIR" rev-parse --abbrev-ref HEAD)  $(git -C "$PROJECT_DIR" status --short | wc -l | tr -d ' ') changed file(s)"
 }
 
+# Claims: which session works on an issue, shared by every worktree. A claim is
+# the highest-numbered file <git common dir>/claims/<issue>.<N>, holding "free" or
+# "<pid> <start of that process>". No file is ever changed or removed: taking or
+# releasing creates N+1 with `ln`, which fails if another session got there first.
+
+# Identifies the process behind a pid (pid alone is reused): empty if it is gone
+# or unknown. Linux: start time in ticks; ps derives a date there that can drift.
+proc_start() {
+    local stat
+    if [ -r "/proc/$1/stat" ] && stat="$(cat "/proc/$1/stat" 2>/dev/null)"; then
+        # shellcheck disable=SC2086 # one word per field; field 22 is the 20th after ")"
+        set -- ${stat##*) }
+        printf '%s' "${20:-}"
+    else
+        LC_ALL=C TZ=UTC0 ps -o lstart= -p "$1" 2>/dev/null
+    fi
+}
+
+# True only if the owner is certainly gone; anything doubtful is alive.
+owner_dead() {
+    local pid start now
+    read -r pid start <<<"$1"
+    is_number "$pid" && [ -n "$start" ] || return 1
+    now="$(proc_start "$pid")"
+    if [ -n "$now" ]; then
+        [ "$pid $now" != "$1" ]
+    else
+        ! kill -0 "$pid" 2>/dev/null && [ -n "$(proc_start $$)" ]
+    fi
+}
+
+# Sets CLAIMS, the directory, and MINE, this session's record. The session is the
+# Claude Code process (CLAUDE_PID): every tool call is a new shell.
+claim_setup() {
+    local common pid="${FACTORY_OWNER_PID:-${CLAUDE_PID:-}}" start
+    common="$(git -C "$PROJECT_DIR" rev-parse --git-common-dir)" || die "not a git checkout"
+    CLAIMS="$(cd "$PROJECT_DIR" && cd "$common" && mkdir -p claims && cd claims && pwd)" \
+        || die "cannot create the claims directory"
+    MINE=""
+    is_number "$pid" || return 0
+    start="$(proc_start "$pid")"
+    [ -z "$start" ] || MINE="$pid $start"
+}
+
+# Sets GEN and HOLDER (free, mine, live or dead) for issue $1.
+claim_read() {
+    local record=free
+    GEN=0
+    while [ -e "$CLAIMS/$1.$((GEN + 1))" ]; do GEN=$((GEN + 1)); done
+    [ $GEN -eq 0 ] || record="$(cat "$CLAIMS/$1.$GEN")"
+    if [ "$record" = free ]; then HOLDER=free
+    elif [ "$record" = "$MINE" ]; then HOLDER=mine
+    elif owner_dead "$record"; then HOLDER=dead
+    else HOLDER=live
+    fi
+}
+
+# claim <issue> / release <issue>. Exit 0 done, 3 another live session holds it.
+cmd_claim() {
+    local verb="$1" issue="${2:-}" tmp record
+    [[ "$issue" =~ ^0*([1-9][0-9]*)$ ]] || die "usage: factory $verb <issue-number>"
+    issue="${BASH_REMATCH[1]}"
+    claim_setup
+    [ -n "$MINE" ] || die "$verb: no live session process (CLAUDE_PID; in a terminal set FACTORY_OWNER_PID=\$\$)"
+    record="$MINE"
+    [ "$verb" = claim ] || record=free
+    while :; do
+        claim_read "$issue"
+        case "$HOLDER" in
+            live) echo "$verb: issue $issue is held by another session (pid and start: $(cat "$CLAIMS/$issue.$GEN"))"; return 3 ;;
+            mine) [ "$verb" = claim ] && break ;;
+            *) [ "$verb" = release ] && break ;;
+        esac
+        tmp="$(mktemp "$CLAIMS/tmp.XXXXXX")" || die "cannot write a claim"
+        echo "$record" >"$tmp" || die "cannot write a claim"
+        if ln "$tmp" "$CLAIMS/$issue.$((GEN + 1))" 2>/dev/null; then rm -f "${tmp:?}"; break; fi
+        rm -f "${tmp:?}"
+        [ -e "$CLAIMS/$issue.$((GEN + 1))" ] || die "cannot write a claim (no hard links?)"
+    done
+    echo "$verb: issue $issue OK"
+}
+
+# True if no live session, this one included, holds issue $1.
+unclaimed() { claim_read "$1"; [ "$HOLDER" = free ] || [ "$HOLDER" = dead ]; }
+
+# One line per open issue of the owner: number|goal|deps|parent|title, after "ok".
+# deps: issue numbers under "## Dependencies", or "?" if that section is missing
+# or has a line that is neither "None" nor a list item starting with "#N".
+READY_JQ='def refs: [scan("#([0-9]+)") | .[0] | tonumber | tostring];
+def none: test("^([-*+] +)?none\\b"; "i");
+def section: reduce .[] as $line ({on: false, found: false, out: []};
+    if ($line | test("^##? ")) then .on = ($line | test("^## +dependencies *$"; "i")) | .found = (.found or .on)
+    elif .on and ($line | test("^[ \t]*$") | not) then .out += [$line] else . end);
+def deps: section as $s | $s.out
+    | if ($s.found | not) or length == 0
+         or any(.[]; (none or test("^[ \t]*([-*+]|[0-9]+[.)]) +#[0-9]")) | not) then "?"
+      else [.[] | select(none | not) | refs[]] | unique | join(" ") end;
+"ok", (.[] | ((.body // "") | gsub("\r"; "") | split("\n")) as $lines
+    | [(.number | tostring), (if .title | startswith("GOAL:") then "1" else "0" end), ($lines | deps),
+       ([$lines[] | select(test("^Parent: *#[0-9]")) | refs[]] | join(" ")),
+       (.title | gsub("[|[:cntrl:]]"; " "))] | join("|"))'
+
+# The issues that can start now, "<n> <title>" per line: open, the owner's, not a
+# GOAL, every dependency closed, no open PR, not claimed. Those that unblock the
+# most come first. --goals lists instead the goals due for their check: no open
+# task, at least one closed. Unknown is never ready.
+cmd_ready() {
+    local goals=0
+    case "${1:-}" in
+        '') ;;
+        --goals) goals=1 ;;
+        *) die "usage: factory ready [--goals]" ;;
+    esac
+    local issues prs
+    issues="$(gh_q issue list --repo "$REPO" --author "$OWNER" --state open --limit 500 \
+        --json number,title,body -q "$READY_JQ")" || die "ready: cannot list issues"
+    [ "${issues%%$'\n'*}" = ok ] || die "ready: cannot list issues"
+    prs="$(gh_q pr list --repo "$REPO" --author "$OWNER" --state open --limit 500 \
+        --json headRefName,isCrossRepository,closingIssuesReferences \
+        -q '"ok", (.[] | select(.isCrossRepository | not)
+            | (.headRefName | capture("^task/0*(?<n>[0-9]+)-").n), (.closingIssuesReferences[].number | tostring))')" \
+        || die "ready: cannot list PRs"
+    [ "${prs%%$'\n'*}" = ok ] || die "ready: cannot list PRs"
+    claim_setup
+
+    local n goal deps parents title dep state ok
+    local all_deps=" " all_parents=" " states=() out=""
+    while IFS='|' read -r n goal deps parents title; do
+        [ "$goal" = 1 ] || all_deps+="$deps "
+        all_parents+="$parents "
+    done <<<"${issues#ok}"
+    while IFS='|' read -r n goal deps parents title; do
+        [ -n "$n" ] && [ "$goal" = "$goals" ] || continue
+        case $'\n'"$prs"$'\n' in *$'\n'"$n"$'\n'*) continue ;; esac
+        unclaimed "$n" || continue
+        ok=1
+        if [ "$goals" = 1 ]; then
+            [[ "$all_parents" != *" $n "* ]] || continue
+            state="$(gh_q issue list --repo "$REPO" --author "$OWNER" --state closed \
+                --search "\"Parent: #$n\" in:body" --json number -q length)" \
+                || { echo "ready: goal $n unknown (gh failed)" >&2; continue; }
+            [[ "$state" =~ ^[1-9][0-9]*$ ]] || ok=0
+        else
+            [ "$deps" != '?' ] || continue
+            for dep in $deps; do
+                if [ -z "${states[dep]:-}" ]; then
+                    states[dep]="$(gh_q issue view "$dep" --repo "$REPO" --json state -q .state)" \
+                        || { echo "ready: issue $dep unknown (gh failed)" >&2; states[dep]=UNKNOWN; }
+                fi
+                [ "${states[dep]}" = CLOSED ] || ok=0
+            done
+        fi
+        [ $ok -eq 1 ] || continue
+        # How many open issues wait for this one.
+        local rest="$all_deps" unblocks=0
+        while [[ "$rest" == *" $n "* ]]; do unblocks=$((unblocks + 1)); rest=" ${rest#*" $n "}"; done
+        out+="$unblocks $n $title"$'\n'
+    done <<<"${issues#ok}"
+    printf '%s' "$out" | sort -k1,1nr -k2,2n | cut -d' ' -f2-
+}
+
 # Rule definitions in docs/ are paragraphs that start with `**<ID>`, e.g.
 # `**PLAT-INV-3.**` or `**CORE-LOG-010 (title).**`.
 
@@ -823,6 +984,8 @@ case "${1:-status}" in
     gate) shift; cmd_gate "$@" ;;
     attest) shift; cmd_attest "$@" ;;
     cleanup) shift; cmd_cleanup "$@" ;;
+    claim|release) cmd_claim "$@" ;;
+    ready) shift; cmd_ready "$@" ;;
     status) cmd_status ;;
-    *) die "usage: factory {check [--ref <ref>]|prove|pr-wait|pr-comments|pr-answer|gate|attest|issue|rule|toc|build|test|cleanup|status}" ;;
+    *) die "usage: factory {check [--ref <ref>]|prove|pr-wait|pr-comments|pr-answer|gate|attest|issue|claim|release|ready|rule|toc|build|test|cleanup|status}" ;;
 esac
