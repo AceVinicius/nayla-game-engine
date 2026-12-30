@@ -156,6 +156,11 @@ static const Check checks[] = {
     NO_FORBIDDEN("gpu api.h", GPU_API_H),
     NO_GPU_SDK("core and renderer", BOTH),
     NO_GPU_SDK("gpu api.h", GPU_API_H),
+    /* Every file of src/gpu, shared headers included, which no build-time check
+     * scans. Only surface files may include OS headers (ADR-010). */
+    {"PLAT-INV-3(b): no forbidden includes in src/gpu outside surface files",
+     "grep -rniE -f " FORBIDDEN_LIST " " GPU
+     " | grep -vE '/surface_(win32|cocoa|x11|wayland)\\.(c|m):'"},
     /* The rows over src/gpu would pass on a missing path (grep exit 2). */
     {"guard: src/gpu and src/gpu/api.h exist", "test ! -d " GPU " || test ! -f " GPU_API_H},
     /* Every conditional form, not only #ifdef. */

@@ -62,10 +62,12 @@ jobs:
       # wayland-protocols supply the protocol glue. weston and libdecor's cairo
       # plugin are for the run (ADR-012 Decision 5); the trailing "-" keeps the
       # GTK plugin, which libdecor-0-0 only recommends, out of the Debug and Release jobs.
+      # libvulkan-dev builds the Vulkan backend (ADR-013); the driver and the
+      # validation layer are for the tests.
       - name: Install Linux backend dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libx11-dev libwayland-dev libwayland-bin wayland-protocols libdecor-0-dev xvfb x11-utils weston libdecor-0-plugin-1-cairo libdecor-0-plugin-1-gtk-
+          sudo apt-get install -y pkg-config libx11-dev libwayland-dev libwayland-bin wayland-protocols libdecor-0-dev xvfb x11-utils weston libdecor-0-plugin-1-cairo libdecor-0-plugin-1-gtk- libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers
 
       # Display servers (ADR-012 Decision 5, PLATFORM-101): window conformance
       # needs them, so both run and no job declares a headless host. Tests start
@@ -131,7 +133,7 @@ jobs:
       - name: Install Linux backend dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libx11-dev libwayland-dev libwayland-bin wayland-protocols libdecor-0-dev xvfb x11-utils
+          sudo apt-get install -y pkg-config libx11-dev libwayland-dev libwayland-bin wayland-protocols libdecor-0-dev xvfb x11-utils libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers
 
       # Display server (ADR-012 Decision 5, PLATFORM-101): window conformance needs
       # one, so Xvfb runs and no job declares a headless host. Tests start only

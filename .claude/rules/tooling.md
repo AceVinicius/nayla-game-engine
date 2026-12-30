@@ -2,6 +2,7 @@
 
 Use `tools/factory` for routine operations:
 - `tools/factory check`: configure, build and test every gate build (Debug, Release, ASan+UBSan), warnings as errors; failures only. `ctest` runs in parallel; tests labelled `host_only` (the tooling shell tests) run in Debug only. If all that differs from `origin/main` is `docs/`, `.claude/` or `*.md` (no `src/`, `tests/`, `cmake/`, `*.c`, `*.h`), it skips and exits 0: don't build or `prove` then.
+- `check`, `build` and `test` pick the GPU backend from the host (`vulkan` if CMake finds Vulkan, else `none`) and print it.
 - `check --ref <branch|commit>`: the same on a temporary worktree (reviewers).
 - `toc <spec.md>`: headings with line numbers and rule IDs.
 - `rule <ID>...`: print those `**<ID>` paragraphs of `docs/`; use instead of reading a spec.
