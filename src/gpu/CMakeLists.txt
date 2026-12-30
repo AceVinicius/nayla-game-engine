@@ -11,4 +11,25 @@ target_include_directories(engine_gpu_api INTERFACE
 # tests/architecture/test_core_invariants.c. GPU backend directories call
 # forbid_gpu_backend_includes() from their own CMakeLists.txt.
 
-# Placeholder: no implementation yet
+# ADR-013 Decision 2: one backend per build, chosen at configure time.
+set(_nayla_gpu_known none)
+set(NAYLA_GPU_BACKEND "none" CACHE STRING "GPU backend: none")
+set_property(CACHE NAYLA_GPU_BACKEND PROPERTY STRINGS ${_nayla_gpu_known})
+if(NOT NAYLA_GPU_BACKEND IN_LIST _nayla_gpu_known)
+  list(JOIN _nayla_gpu_known ", " _nayla_gpu_valid)
+  message(FATAL_ERROR "NAYLA_GPU_BACKEND='${NAYLA_GPU_BACKEND}' is not one of: ${_nayla_gpu_valid}")
+endif()
+
+# ADR-013 Decision 3: built whichever backend is selected.
+add_library(engine_gpu_none STATIC none/gpu_none.c)
+target_link_libraries(engine_gpu_none PUBLIC engine_gpu_api engine_foundation)
+nayla_target_warnings(engine_gpu_none)
+
+# No OS or SDK header at all, so no ADR-010 surface-file exemption.
+include(${CMAKE_SOURCE_DIR}/cmake/Common.cmake)
+forbid_os_gpu_includes(engine_gpu_none ${CMAKE_CURRENT_SOURCE_DIR}/none)
+forbid_direct_allocation(engine_gpu_none ${CMAKE_CURRENT_SOURCE_DIR}/none)
+forbid_direct_output(engine_gpu_none ${CMAKE_CURRENT_SOURCE_DIR}/none)
+
+# Only executables link this alias (ADR-013 Decision 4).
+add_library(engine_gpu ALIAS engine_gpu_${NAYLA_GPU_BACKEND})

@@ -7,3 +7,6 @@ foreach(_std IN ITEMS 17 23)
   nayla_target_warnings(${_name} PEDANTIC_ERRORS)
   add_test(NAME architecture/gpu_header_c${_std} COMMAND ${_name})
 endforeach()
+
+# ADR-013 Decision 5: a test that needs a GPU is registered only when
+# NAYLA_GPU_BACKEND is a real backend, so a none build has nothing to skip.
