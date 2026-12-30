@@ -10,6 +10,7 @@
 #include "src/core/logging.h"
 
 #define GPU_VK_MESSAGE_CAPACITY 16u
+_Static_assert(GPU_VK_MESSAGE_CAPACITY >= 16u, "GPU-022: room for at least 16 messages");
 #define GPU_VK_MESSAGE_SIZE     1024u
 
 typedef struct {

@@ -189,6 +189,7 @@ static EngineResult take_adapter_snapshot(GpuInstance *instance) {
         VkPhysicalDeviceMemoryProperties memory;
         vkGetPhysicalDeviceProperties(devices[i], &properties);
         vkGetPhysicalDeviceMemoryProperties(devices[i], &memory);
+        instance->adapters[i].instance = instance;
         instance->adapters[i].physical_device = devices[i];
         gpu_vk_adapter_info(&properties, &memory, &instance->adapters[i].info);
     }
@@ -222,6 +223,7 @@ EngineResult gpu_instance_create(GpuInstance **out, const EngineAllocator *alloc
         return ENGINE_RESULT_OUT_OF_MEMORY;
     }
     memset(instance, 0, sizeof *instance);
+    instance->self = instance;
     instance->allocator = allocator;
     instance->logger = logger;
     gpu_vk_messages_init(&instance->messages);
@@ -245,24 +247,41 @@ void gpu_instance_destroy(GpuInstance *instance) {
     }
 }
 
+/* GPU-012: a queued driver message is logged by the next call. `self` lets a
+ * call that takes the instance as const reach the queue. */
+static void flush_messages(GpuInstance *instance) {
+    gpu_vk_messages_flush(&instance->messages, instance->logger);
+}
+
 bool gpu_instance_is_validation_active(const GpuInstance *instance) {
-    return instance && instance->messenger != VK_NULL_HANDLE;
+    if (!instance) {
+        return false;
+    }
+    flush_messages(instance->self);
+    return instance->messenger != VK_NULL_HANDLE;
 }
 
 uint32_t gpu_instance_get_adapter_count(const GpuInstance *instance) {
-    return instance ? instance->adapter_count : 0;
+    if (!instance) {
+        return 0;
+    }
+    flush_messages(instance->self);
+    return instance->adapter_count;
 }
 
 GpuAdapter *gpu_instance_get_adapter(GpuInstance *instance, uint32_t index) {
     if (!instance) {
         return NULL;
     }
-    gpu_vk_messages_flush(&instance->messages, instance->logger);
+    flush_messages(instance);
     return index < instance->adapter_count ? &instance->adapters[index] : NULL;
 }
 
 EngineResult gpu_adapter_get_info(const GpuAdapter *adapter, GpuAdapterInfo *out) {
     GPU_RESET(out, (GpuAdapterInfo){0});
+    if (adapter) {
+        flush_messages(adapter->instance);
+    }
     if (!adapter || !out) {
         return ENGINE_RESULT_INVALID_ARGUMENT;
     }

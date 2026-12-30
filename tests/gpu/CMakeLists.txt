@@ -52,6 +52,15 @@ if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
     nayla_target_warnings(test_gpu_validation_error)
     target_link_libraries(test_gpu_validation_error PRIVATE engine_gpu Vulkan::Vulkan)
     nayla_add_policy_test(contract/gpu_validation_error test_gpu_validation_error 1
-      "VUID-vkGetPhysicalDeviceFormatProperties-format-parameter")
+      "VUID-vkGetPhysicalDeviceImageFormatProperties-usage-requiredbitmask")
   endif()
+
+  # The loader unloads the driver and the layers on vkDestroyInstance, and
+  # LeakSanitizer then reports what they kept, with no module to name. Keeping
+  # them loaded is the loader's own switch:
+  # https://github.com/KhronosGroup/Vulkan-Loader/blob/vulkan-sdk-1.4.341.0/docs/LoaderInterfaceArchitecture.md
+  get_property(_gpu_tests DIRECTORY PROPERTY TESTS)
+  list(FILTER _gpu_tests INCLUDE REGEX "^contract/gpu_")
+  set_property(TEST ${_gpu_tests} APPEND PROPERTY ENVIRONMENT
+    "VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1")
 endif()

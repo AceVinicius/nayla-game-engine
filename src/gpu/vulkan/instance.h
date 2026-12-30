@@ -9,11 +9,13 @@
 #include "src/gpu/vulkan/messages.h"
 
 struct GpuAdapter {
+    GpuInstance *instance; /* whose queued messages a call on this adapter logs */
     VkPhysicalDevice physical_device;
     GpuAdapterInfo info; /* read once, with the snapshot (GPU-023) */
 };
 
 struct GpuInstance {
+    GpuInstance *self; /* mutable, for the calls that take it as const (GPU-012) */
     const EngineAllocator *allocator;
     const EngineLogger *logger;
     VkInstance vk;
