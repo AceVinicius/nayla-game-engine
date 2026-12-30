@@ -85,6 +85,14 @@ if(UNIX AND NAYLA_JQ)
     PROPERTIES LABELS host_only)
 endif()
 
+# `factory usage` against fixture transcripts; Unix hosts with python3.
+find_program(NAYLA_PYTHON3 python3)
+if(UNIX AND NAYLA_PYTHON3)
+  add_test(NAME architecture/factory_usage
+    COMMAND "${NAYLA_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/factory_usage.sh")
+  set_tests_properties(architecture/factory_usage PROPERTIES LABELS host_only)
+endif()
+
 # The CI gate script and its wiring in ci.yml; Unix hosts.
 if(UNIX)
   add_test(NAME architecture/ci_ok

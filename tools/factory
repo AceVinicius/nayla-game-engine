@@ -941,6 +941,20 @@ cmd_ready() {
     printf '%s' "$out" | sort -k1,1nr -k2,2n | cut -d' ' -f2-
 }
 
+# Token use and time of this checkout's Claude Code sessions; read-only.
+cmd_usage() {
+    command -v python3 >/dev/null 2>&1 || die "usage needs python3"
+    # Transcripts are filed under the checkout's path; from a worktree, ask git
+    # for the main checkout.
+    local common root="$PROJECT_DIR"
+    if common="$(git -C "$PROJECT_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
+        root="${common%/.git}"
+    fi
+    root="$(cd "$root" && pwd -P)" || die "cannot enter $root"
+    # -I: nothing from the current directory or the environment is imported.
+    python3 -I "$(dirname "${BASH_SOURCE[0]}")/usage.py" "$root" "$@"
+}
+
 # Rule definitions in docs/ are paragraphs that start with `**<ID>`, e.g.
 # `**PLAT-INV-3.**` or `**CORE-LOG-010 (title).**`.
 
@@ -1016,6 +1030,7 @@ case "${1:-status}" in
     cleanup) shift; cmd_cleanup "$@" ;;
     claim|release) cmd_claim "$@" ;;
     ready) shift; cmd_ready "$@" ;;
+    usage) shift; cmd_usage "$@" ;;
     status) cmd_status ;;
-    *) die "usage: factory {check [--ref <ref>]|prove|pr-wait|pr-comments|pr-answer|gate|attest|issue|claim|release|ready|rule|toc|build|test|cleanup|status}" ;;
+    *) die "usage: factory {check [--ref <ref>]|prove|pr-wait|pr-comments|pr-answer|gate|attest|issue|claim|release|ready|rule|toc|build|test|cleanup|usage|status}" ;;
 esac
