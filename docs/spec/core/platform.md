@@ -36,7 +36,7 @@ The first vertical slice (specs.md §48) is `Application → Engine → Platform
 | Monotonic time | **Yes** | Logger timestamps (CORE-LOG-041) and frame deltas. |
 | Thread identity | **Yes** | Logger thread ids (CORE-LOG-043). |
 | Thread creation, mutex, condition variable, atomics | **No** | specs.md §38's loop is single-threaded and nothing in the tree starts a thread. A thread API is not usable without a synchronization contract (mutex, memory ordering), which is a spec of its own size. Added by amendment when the first consumer (asynchronous logging, a render thread) exists. |
-| Filesystem | **No** | The slice loads no runtime assets. Whether shaders are files or embedded bytes is ADR-007's decision; if it chooses runtime files, that call site triggers an amendment adding a whole-file read. |
+| Filesystem | **No** | The slice loads no runtime assets. Shaders are bytes embedded at compile time (ADR-014 Decision 5). The first call site that needs a runtime file triggers an amendment adding a whole-file read. |
 | Dynamic libraries | **No** | Backends are selected at build time for the first milestone (§9). Runtime backend loading is ADR-006. The Vulkan backend links the Vulkan loader at build time and never loads it at run time (ADR-013 Decision 1). |
 
 **PLATFORM-010 (closed scope).** The Platform API for this milestone exposes exactly the services marked "Yes". A new service is added by amending this spec, naming the call site that needs it (the CORE-RESULT-008 discipline, applied to services).

@@ -1,17 +1,19 @@
-# GPU API — Contract Specification, Part 1
+# GPU API — Contract Specification, Parts 1 and 2
 
-**Status:** Accepted (2026-12-28). Not implemented: the header is #103, the `none` backend #104, the Vulkan backend #107–#111.
-**Date:** 2026-12-28
+**Status:** Accepted (part 1 2026-12-28, part 2 2026-12-30). Part 1: the header (#103) and the `none` backend (#104) are implemented; the Vulkan backend (#107–#111) is not. Part 2 (§18–§21): not implemented; its declarations and its Vulkan backend are #113.
+**Date:** 2026-12-30
 **Author:** `gpu-architect`
-**Scope:** instance, adapter, device, one graphics queue, capabilities, buffer, render-target texture, commands (transition, clear, copy to buffer), submission, surface and swapchain. Binding on `src/gpu/api.h` and every GPU backend.
-**Supersedes:** specs.md §18–27, §31–34 and §42 where they disagree with this document. specs.md remains a historical draft.
+**Scope:** instance, adapter, device, one graphics queue, capabilities, buffer, render-target texture, commands (transition, clear, copy to buffer), submission, surface and swapchain (part 1); shader, vertex layout, graphics pipeline, vertex buffer, draw (part 2). Binding on `src/gpu/api.h` and every GPU backend.
+**Supersedes:** specs.md §18–29, §31–34 and §42 where they disagree with this document. specs.md remains a historical draft.
 **Widens:** three result meanings of `result.md` §4 for the GPU API only (GPU-011). No code is added.
 **Depends on:** `types.md` (no `bool` in cross-backend structs, `uint32_t` flags, `int32_t` stored enums). `result.md` (closed code set, precedence, out-parameters). `allocator.md` (borrow-and-store ownership, thread-safety levels). `logging.md` (explicit logger, `NULL` discards). `platform.md` (PLATFORM-055 wait, PLATFORM-070..074 native handles, PLATFORM-080 platform thread, PLATFORM-093 links).
-**Related:** ADR-013 (backend selection, `none`, GPU tests); ADR-012 Decision 6 (Wayland surface state); issues #18, #62, #103–#112; `rules/gpu.md`.
+**Related:** ADR-013 (backend selection, `none`, GPU tests); ADR-014 (shader representation); ADR-012 Decision 6 (Wayland surface state); issues #18, #62, #103–#114; `rules/gpu.md`.
 
 **Numbering:** rules start at `GPU-010`, because specs.md §71 already uses `GPU-001`..`GPU-009` as task names. Gaps are intentional.
 
-**Not in part 1:** shaders, pipelines, draw calls, depth, sampling, upload, more than one queue.
+**Two parts:** part 2 (#112) adds §18–§21 and rows to the tables of §10, §13, §14 and §15. Sections and rules of part 1 keep their numbers.
+
+**Not in either part:** bind groups, reflection, depth, blending, sampling, texture upload, index buffers, instancing, more than one queue.
 
 ---
 
@@ -25,13 +27,17 @@ The contract states what a caller can observe. It names no semaphore, fence, lay
 | Metal's wait for a drawable is either up to one second or unlimited; Vulkan and D3D12 take a timeout | acquire has a bound, not a parameter (GPU-084) |
 | D3D12 needs 256-byte rows and 512-byte offsets; Metal limits the row size; Vulkan needs neither | fixed copy layout (GPU-054) |
 | Vulkan and D3D12 need explicit states; Metal tracks hazards itself | explicit transitions, which Metal accepts and ignores (GPU-046, GPU-047) |
+| Each API takes its own shader binary | bytes with a format tag, and a capability per format (GPU-100) |
+| Vulkan's clip space has Y down; D3D12's and Metal's have Y up | Y up; the Vulkan backend flips the viewport (GPU-113) |
+| D3D12 puts the vertex stride in the buffer view; Vulkan and Metal can put it in the pipeline | stride in the pipeline; the D3D12 backend sets the view when it draws (GPU-122) |
+| The vertex index starts at the first vertex drawn in Vulkan and Metal, and at 0 in D3D12 | no first-vertex parameter; the bind offset selects the start (GPU-123) |
 | Vulkan waits on objects; D3D12 fences and Metal completion are values and events | one increasing `uint64_t` per submission (GPU-060, GPU-061) |
 
 ---
 
 ## 2. Types and signatures
 
-`src/gpu/api.h` (#103) declares exactly these functions, plus the allocator block it already has. Opaque types: `GpuInstance`, `GpuAdapter`, `GpuDevice`, `GpuQueue`, `GpuBuffer`, `GpuTexture`, `GpuCommandBuffer`, `GpuSurface`, `GpuSwapchain`.
+`src/gpu/api.h` declares exactly these functions (part 1, #103) and those of §18 (part 2, #113), plus its allocator block. Opaque types: `GpuInstance`, `GpuAdapter`, `GpuDevice`, `GpuQueue`, `GpuBuffer`, `GpuTexture`, `GpuCommandBuffer`, `GpuSurface`, `GpuSwapchain`; part 2 adds `GpuShader` and `GpuPipeline`.
 
 ```c
 /* Flags are uint32_t. Enums are stored in structs as int32_t. */
@@ -126,7 +132,7 @@ EngineResult gpu_swapchain_present(GpuSwapchain *swapchain, GpuSwapchainStatus *
 
 ## 3. Rules for every function
 
-**GPU-010 (result order).** Checks run in the order `INVALID_ARGUMENT`, `INVALID_STATE`, `NOT_SUPPORTED`, `OUT_OF_MEMORY` (CORE-RESULT-012), before any allocation or driver call that has an effect. A size of 0 is `INVALID_ARGUMENT`; a size above a device limit, `UINT32_MAX` and `UINT64_MAX` included, is `NOT_SUPPORTED`. An offset or range outside an existing object is `INVALID_ARGUMENT`. *Test:* a counting allocator sees no call for each rejected size.
+**GPU-010 (result order).** Checks run in the order `INVALID_ARGUMENT`, `INVALID_STATE`, `NOT_SUPPORTED`, `OUT_OF_MEMORY` (CORE-RESULT-012), before any allocation or driver call that has an effect. Three rules state their own order: GPU-101 reads the binary only after its size and format are accepted, and GPU-121 and GPU-123 have checks that need the pass or its bindings and so run after the state check. A size of 0 is `INVALID_ARGUMENT`; a size above a device limit, `UINT32_MAX` and `UINT64_MAX` included, is `NOT_SUPPORTED`. An offset or range outside an existing object is `INVALID_ARGUMENT`. *Test:* a counting allocator sees no call for each rejected size.
 
 **GPU-011 (what the codes mean here).** `NOT_SUPPORTED` also covers a lost device (GPU-016), a lost surface (GPU-072) and any driver failure after the instance exists, logged at `ERROR` with the driver's error as text, as PLATFORM-034 does for the OS. `OUT_OF_MEMORY` also covers host or device memory exhaustion that the driver reports. `INVALID_STATE` also covers a driver failure inside `gpu_instance_create` that is neither "no adapter" nor lack of memory (GPU-021). No code is added, so issue #18 is not triggered: a caller reacts to a lost device as to any `NOT_SUPPORTED`, by logging and stopping or by building a new device. *Test:* each case of GPU-016, GPU-021 and GPU-072 returns the code named there and logs once.
 
@@ -134,7 +140,7 @@ EngineResult gpu_swapchain_present(GpuSwapchain *swapchain, GpuSwapchainStatus *
 
 **GPU-013 (allocator and logger).** Every create function borrows its allocator until the object is destroyed (CORE-ALLOC-060..065); `NULL` is `INVALID_ARGUMENT`. The instance borrows the logger; its children log through it under the subsystem `"Gpu"`; `NULL` discards. Between creation and destruction, only `gpu_swapchain_configure` may call the allocator. Memory that a driver allocates for itself is outside this rule. *Test:* a counting allocator is unchanged across acquire, record, submit, wait and present, and balanced after destruction.
 
-**GPU-014 (ownership).** Each created object belongs to the caller, who destroys it once, before its parent: swapchain before surface and device; surface before instance and before its `PlatformWindow` (PLATFORM-073); buffer, texture and command buffer before device; device before instance. Adapter, queue and swapchain image are borrowed and have no destroy call. Destroying `NULL` does nothing. Destroying a parent that has live children logs `ERROR` and leaks the parent, as PLATFORM-035 does. The caller waits (GPU-061) before it destroys a buffer, texture or command buffer that a submission uses; not waiting is undefined behaviour that native validation may report. `gpu_device_destroy` and `gpu_swapchain_destroy` wait for the queue's submissions themselves. *Test:* a device destroyed with a live buffer logs one `ERROR`, and both objects still work.
+**GPU-014 (ownership).** Each created object belongs to the caller, who destroys it once, before its parent: swapchain before surface and device; surface before instance and before its `PlatformWindow` (PLATFORM-073); buffer, texture, shader, pipeline and command buffer before device; device before instance. Adapter, queue and swapchain image are borrowed and have no destroy call. Destroying `NULL` does nothing. Destroying a parent that has live children logs `ERROR` and leaks the parent, as PLATFORM-035 does. The caller waits (GPU-061) before it destroys a buffer, texture, pipeline or command buffer that a submission uses; not waiting is undefined behaviour that native validation may report. A shader is used only by the call that creates a pipeline (GPU-103). `gpu_device_destroy` and `gpu_swapchain_destroy` wait for the queue's submissions themselves. *Test:* a device destroyed with a live buffer logs one `ERROR`, and both objects still work.
 
 **GPU-015 (arguments).** `NULL` for a required pointer, an unknown enum value, an unknown flag bit or a nonzero `reserved` field is `INVALID_ARGUMENT`. So are objects that belong to different devices, or a device and surface from different instances. On failure every out-pointer that is not `NULL` receives `NULL`, `false`, 0 or the enum's `NONE`; an out-struct is zeroed. *Test:* outs are poisoned before each failing call.
 
@@ -160,7 +166,7 @@ A GPU test may skip only on the first two, and only with `NAYLA_TEST_NO_GPU=1` (
 
 **GPU-024 (`gpu_adapter_get_info`).** `name` is always NUL-terminated, valid UTF-8, cut at a character boundary. IDs are 0 and memory sizes are 0 when the API does not report them; Metal reports [a name](https://developer.apple.com/documentation/metal/mtldevice/name) but no PCI IDs. The values are for logs and for choosing an adapter, never for deciding what a device can do (GPU-031). *Test:* the name validates as UTF-8.
 
-**GPU-026 (`none` backend).** `engine_gpu_none` has two device-creating entry points: `gpu_instance_create` and `gpu_device_create`. Each validates its arguments, then returns `NOT_SUPPORTED`. No other object can exist, so every other function is reachable only with `NULL` objects and follows GPU-014, GPU-015, GPU-022, GPU-023 and GPU-032. It never references `platform_window_get_native` and never calls the allocator. *Test:* `contract/gpu_none` (#104), one case per row of §10.
+**GPU-026 (`none` backend).** `engine_gpu_none` has two device-creating entry points: `gpu_instance_create` and `gpu_device_create`. Each validates its arguments, then returns `NOT_SUPPORTED`. No other object can exist, so every other function is reachable only with `NULL` objects and follows GPU-014, GPU-015, GPU-022, GPU-023 and GPU-032. It never references `platform_window_get_native` and never calls the allocator. *Test:* `contract/gpu_none` (#104), one case per row of §10. The rows marked *part 2* join it with #113, which declares those functions.
 
 ---
 
@@ -168,7 +174,7 @@ A GPU test may skip only on the first two, and only with `NAYLA_TEST_NO_GPU=1` (
 
 **GPU-030 (`gpu_device_create`).** Creates a device with one graphics queue. The minimum is Vulkan 1.3 with a graphics queue family, D3D12 feature level 11_0, or any Metal device that has a command queue. An adapter below the minimum is refused with `NOT_SUPPORTED`, logged with what is missing. Vulkan 1.3 makes [synchronization2, dynamic rendering and timeline semaphores mandatory](https://docs.vulkan.org/spec/latest/chapters/features.html), so the backend checks one version and not three extensions. Several devices may be alive, also on one adapter. No surface is involved: if the chosen graphics family cannot present to a surface, `gpu_device_can_present` says so. A caller that wants another adapter tries the next one. *Test:* an adapter below 1.3 (forced, #107) gives `NOT_SUPPORTED` and one log line.
 
-**GPU-031 (`gpu_device_get_capabilities`).** The values never change for a device. `max_buffer_size` is the largest size `gpu_buffer_create` does not refuse for its size. The backend caps it at `INT64_MAX`, whatever the driver reports, so `max_buffer_size + 1` cannot wrap. `max_texture_dimension_2d` is the largest width or height of a texture, rounded down to a multiple of 64 so that a full row always meets GPU-054. `GPU_CAPABILITY_PRESENT` means the device can create swapchains at all. A capability is not a promise of memory: a permitted size may still return `OUT_OF_MEMORY`. *Test:* both limits are nonzero, and `max_buffer_size` is at most `INT64_MAX`.
+**GPU-031 (`gpu_device_get_capabilities`).** The values never change for a device. `max_buffer_size` is the largest size `gpu_buffer_create` does not refuse for its size. The backend caps it at `INT64_MAX`, whatever the driver reports, so `max_buffer_size + 1` cannot wrap. `max_texture_dimension_2d` is the largest width or height of a texture, rounded down to a multiple of 64 so that a full row always meets GPU-054. `GPU_CAPABILITY_PRESENT` means the device can create swapchains at all. `GPU_CAPABILITY_SHADER_SPIRV`, `_DXIL` and `_METALLIB` say which shader formats the device accepts (GPU-100). A capability is not a promise of memory: a permitted size may still return `OUT_OF_MEMORY`. *Test:* both limits are nonzero, and `max_buffer_size` is at most `INT64_MAX`.
 
 **GPU-032 (`gpu_device_get_queue`).** Returns the device's only queue, borrowed until the device is destroyed: the same pointer on every call, `NULL` for `NULL`. *Test:* two calls are equal.
 
@@ -176,9 +182,9 @@ A GPU test may skip only on the first two, and only with `NAYLA_TEST_NO_GPU=1` (
 
 ## 6. Buffers
 
-**GPU-040 (`gpu_buffer_create`).** `size` is a `uint64_t`: 0 is `INVALID_ARGUMENT`, more than `max_buffer_size` is `NOT_SUPPORTED`. In part 1 `usage` is `GPU_BUFFER_USAGE_COPY_DESTINATION` and `memory` is `GPU_MEMORY_READBACK`; any other value, 0 included, is `INVALID_ARGUMENT`. The contents start undefined. The backend rounds the size up as it needs, with a checked addition. Buffers have no states: a readback buffer is always a copy destination, which D3D12 [requires of its readback heap](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_heap_type). *Test:* sizes 0, 1, `max_buffer_size + 1` and `UINT64_MAX`.
+**GPU-040 (`gpu_buffer_create`).** `size` is a `uint64_t`: 0 is `INVALID_ARGUMENT`, more than `max_buffer_size` is `NOT_SUPPORTED`. Two pairs are valid: `usage` `GPU_BUFFER_USAGE_COPY_DESTINATION` with `memory` `GPU_MEMORY_READBACK`, and, from part 2, `GPU_BUFFER_USAGE_VERTEX` with `GPU_MEMORY_UPLOAD`. Any other value or combination, 0 included, is `INVALID_ARGUMENT`. The contents start undefined. The backend rounds the size up as it needs, with a checked addition. Buffers have no states: a readback buffer is always a copy destination, and an upload buffer always one that the GPU reads, which D3D12 [requires of its readback and upload heaps](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_heap_type). *Test:* each invalid pair; sizes 0, 1, `max_buffer_size + 1` and `UINT64_MAX`.
 
-**GPU-041 (`gpu_buffer_map`, `gpu_buffer_unmap`).** Map gives a pointer to `size` bytes starting at `offset`, for reading and writing, valid until unmap. `size` 0, or a range that does not fit (`offset > buffer size` or `size > buffer size - offset`, never computed as a sum), is `INVALID_ARGUMENT`. A size that does not fit in `size_t` is `NOT_SUPPORTED`. A second map before unmap is `INVALID_STATE`. Unmapping `NULL` or an unmapped buffer does nothing. GPU writes are visible only through a mapping made **after** `gpu_queue_wait` reported their submission reached. Mapping never waits for the GPU; Vulkan [does not check whether the memory is in use](https://docs.vulkan.org/refpages/latest/refpages/source/vkMapMemory.html). A buffer may stay mapped while a submission writes it, but the caller does not access the mapping until that submission has finished; what it would read is undefined. *Test:* write a pattern, unmap, map, read it back; ranges that overflow.
+**GPU-041 (`gpu_buffer_map`, `gpu_buffer_unmap`).** Map gives a pointer to `size` bytes starting at `offset`, for reading and writing, valid until unmap. `size` 0, or a range that does not fit (`offset > buffer size` or `size > buffer size - offset`, never computed as a sum), is `INVALID_ARGUMENT`. A size that does not fit in `size_t` is `NOT_SUPPORTED`. A second map before unmap is `INVALID_STATE`. Unmapping `NULL` or an unmapped buffer does nothing. GPU writes are visible only through a mapping made **after** `gpu_queue_wait` reported their submission reached. Mapping never waits for the GPU; Vulkan [does not check whether the memory is in use](https://docs.vulkan.org/refpages/latest/refpages/source/vkMapMemory.html). A buffer may stay mapped while a submission writes it, but the caller does not access the mapping until that submission has finished; what it would read is undefined. An `UPLOAD` buffer works the other way round: a submission sees what the CPU wrote through a mapping that was **unmapped before** `gpu_queue_submit`. The CPU MUST NOT write bytes that an unfinished submission reads; what the GPU would read is undefined. Reading an `UPLOAD` mapping is allowed but can be slow, as D3D12 [says of its upload heap](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_heap_type). *Test:* for both kinds of memory, write a pattern, unmap, map, read it back; ranges that overflow.
 
 ---
 
@@ -194,9 +200,9 @@ A GPU test may skip only on the first two, and only with `NAYLA_TEST_NO_GPU=1` (
 
 ## 8. Commands
 
-**GPU-050 (recording).** `gpu_command_buffer_create` gives an empty command buffer. It is in one of four states: *initial* (after creation), *recording*, *ended*, *submitted*. `gpu_cmd_begin` starts a recording from *initial*, from *ended* (the old recording is dropped) or from *submitted* once the submission has finished; while recording or while the submission is unfinished it is `INVALID_STATE`, and it never waits. `gpu_cmd_end` is valid while recording and outside a render pass. Transition and copy are valid while recording and outside a render pass. Any other order is `INVALID_STATE`. A call that fails records nothing and does not change the state, except that a driver failure in `gpu_cmd_end` returns the buffer to *initial*. *Upstream:* a D3D12 allocator [is not reset while the GPU uses it](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12commandallocator-reset), and a Vulkan command buffer [is not begun while pending](https://docs.vulkan.org/refpages/latest/refpages/source/vkBeginCommandBuffer.html). *Test:* a table of every call in every state.
+**GPU-050 (recording).** `gpu_command_buffer_create` gives an empty command buffer. It is in one of four states: *initial* (after creation), *recording*, *ended*, *submitted*. `gpu_cmd_begin` starts a recording from *initial*, from *ended* (the old recording is dropped) or from *submitted* once the submission has finished; while recording or while the submission is unfinished it is `INVALID_STATE`, and it never waits. `gpu_cmd_end` is valid while recording and outside a render pass. Transition and copy are valid while recording and outside a render pass. Bind and draw (§21) are valid while recording and inside one. Any other order is `INVALID_STATE`. A call that fails records nothing and does not change the state, except that a driver failure in `gpu_cmd_end` returns the buffer to *initial*. *Upstream:* a D3D12 allocator [is not reset while the GPU uses it](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12commandallocator-reset), and a Vulkan command buffer [is not begun while pending](https://docs.vulkan.org/refpages/latest/refpages/source/vkBeginCommandBuffer.html). *Test:* a table of every call in every state.
 
-**GPU-051 (render pass).** `gpu_cmd_begin_render_pass` takes one colour target with `RENDER_TARGET` usage and clears all of it to `clear_color`; `gpu_cmd_end_render_pass` stores the result. The target is in `RENDER_TARGET` when the pass runs. Beginning inside a pass, or ending outside one, is `INVALID_STATE`. In part 1 an empty pass is how a texture is cleared. There is no separate clear command, because Metal clears through [a pass's load action](https://developer.apple.com/documentation/metal/mtlloadaction/clear). *Test:* clear, copy, compare every pixel.
+**GPU-051 (render pass).** `gpu_cmd_begin_render_pass` takes one colour target with `RENDER_TARGET` usage and clears all of it to `clear_color`; `gpu_cmd_end_render_pass` stores the result. The target is in `RENDER_TARGET` when the pass runs. Beginning inside a pass, or ending outside one, is `INVALID_STATE`. An empty pass is how a texture is cleared; draws (GPU-123) go between the two calls. There is no separate clear command, because Metal clears through [a pass's load action](https://developer.apple.com/documentation/metal/mtlloadaction/clear). *Test:* clear, copy, compare every pixel.
 
 **GPU-052 (clear values).** A NaN or infinite component is `INVALID_ARGUMENT`. The backend clamps the others to [0, 1]. 0.0 is stored as 0 and 1.0 as 255; any other value `v` is stored within 1 of `v * 255`. Channels are linear, with no sRGB encoding. *Upstream:* Vulkan allows [either nearest integer, and requires exact 0 and 1](https://docs.vulkan.org/spec/latest/chapters/fundamentals.html); D3D [rounds to nearest](https://learn.microsoft.com/en-us/windows/win32/direct3d10/d3d10-graphics-programming-guide-resources-data-conversion). *Test:* 0, 1, 0.5, -1, 2, NaN.
 
@@ -212,7 +218,7 @@ A GPU test may skip only on the first two, and only with `NAYLA_TEST_NO_GPU=1` (
 
 **GPU-061 (`gpu_queue_wait`).** Waits until the submission with this value, and all before it, have finished. A timeout is not an error: the result is `SUCCESS` with `*out_reached == false`. Value 0 is reached at once. A value never returned by `gpu_queue_submit`, `UINT64_MAX` included, is `INVALID_ARGUMENT`, so it cannot hang. `timeout_ns` 0 only asks. `UINT64_MAX` waits until the work finishes or the device is lost. A backend whose timer is coarser rounds the timeout up and never down to a busy loop. On a lost device the result is `NOT_SUPPORTED`, at once. *Upstream:* [`vkWaitSemaphores`](https://docs.vulkan.org/refpages/latest/refpages/source/vkWaitSemaphores.html) has the same timeout rules. *Test:* 0, the last value, the last value + 1, `UINT64_MAX`.
 
-**GPU-062 (visibility).** When a wait reports a value reached, the bytes its copies wrote can be read through a new mapping. The backend adds what its API needs: in Vulkan a [barrier to the host](https://docs.vulkan.org/refpages/latest/refpages/source/vkInvalidateMappedMemoryRanges.html) in the submission and an invalidate when mapping memory that is not coherent. The caller limits how many frames are in flight by waiting on older values. *Test:* the readback in GPU-051.
+**GPU-062 (visibility).** When a wait reports a value reached, the bytes its copies wrote can be read through a new mapping. The backend adds what its API needs: in Vulkan a [barrier to the host](https://docs.vulkan.org/refpages/latest/refpages/source/vkInvalidateMappedMemoryRanges.html) in the submission and an invalidate when mapping memory that is not coherent. For the other direction, CPU writes to an `UPLOAD` buffer, a Vulkan submission itself [makes earlier host writes available](https://docs.vulkan.org/spec/latest/chapters/synchronization.html); memory that is not coherent also needs a flush at unmap, because unmapping [does not flush](https://docs.vulkan.org/refpages/latest/refpages/source/vkFlushMappedMemoryRanges.html). The caller limits how many frames are in flight by waiting on older values. *Test:* the readback in GPU-051.
 
 ---
 
@@ -257,6 +263,13 @@ A GPU test may skip only on the first two, and only with `NAYLA_TEST_NO_GPU=1` (
 | `gpu_swapchain_get_info` | GPU-082 | caller's struct | copy | IA, IS |
 | `gpu_swapchain_acquire` | GPU-083, GPU-084 | swapchain | image is usable until present, configure or destroy | IA, IS, NS, OOM |
 | `gpu_swapchain_present` | GPU-083, GPU-085 | — | ends the use of the image | IA, IS, NS, OOM |
+| `gpu_shader_create` (*part 2*) | GPU-101, GPU-102 | caller | until destroy; inside the device's | IA, NS, OOM |
+| `gpu_shader_destroy` (*part 2*) | GPU-014, GPU-103 | — | ends the shader; pipelines made from it stay valid | — |
+| `gpu_graphics_pipeline_create` (*part 2*) | GPU-110, GPU-111 | caller | until destroy; inside the device's | IA, NS, OOM |
+| `gpu_pipeline_destroy` (*part 2*) | GPU-014, GPU-111 | — | ends the pipeline | — |
+| `gpu_cmd_bind_pipeline` (*part 2*) | GPU-121 | — | pipeline is used until the submission finishes; bound until the pass ends | IA, IS, NS, OOM |
+| `gpu_cmd_bind_vertex_buffer` (*part 2*) | GPU-122 | — | as above, for the buffer | IA, IS, NS, OOM |
+| `gpu_cmd_draw` (*part 2*) | GPU-123 | — | uses what is bound | IA, IS, NS, OOM |
 
 ---
 
@@ -332,6 +345,16 @@ One row per concept, with the upstream page for each API. Where no upstream stat
 | Acquire (GPU-084) | [`vkAcquireNextImageKHR`][vk-acq] with a finite timeout | bounded wait on the [latency waitable][dx-lat], then [`GetCurrentBackBufferIndex`][dx-idx] | [`nextDrawable()`][mt-next]; `nil` is `SKIPPED` |
 | Needs configure (GPU-083) | [`VK_SUBOPTIMAL_KHR`, `VK_ERROR_OUT_OF_DATE_KHR`][vk-result] | never reported: [`Present`][dx-present] lists no such status, an old size [is scaled][dx-scaling], and [`ResizeBuffers`][dx-resize] is called when the window is resized | never reported: [`nextDrawable()`][mt-next] describes no such result, and configure sets [`drawableSize`][mt-size]. What an old size shows: no upstream statement; the backend proves it |
 | Present (GPU-085) | [`vkQueuePresentKHR`][vk-present] | [`Present`][dx-present] with interval 1, buffer in [`PRESENT`][dx-pbar] | [`present(_:)`][mt-present] on a command buffer, [`displaySyncEnabled`][mt-sync] |
+| Shader (GPU-101) | [`VkShaderModuleCreateInfo`][vk-shader] | [`D3D12_SHADER_BYTECODE`][dx-shader], kept by the backend until a pipeline is made | [`makeLibrary(data:)`][mt-lib], [`makeFunction(name:)`][mt-func] |
+| Shader format query (GPU-100) | SPIR-V, always: [version 1.6 and below][vk-spirv] | DXIL, if the [highest shader model][dx-sm] is at least 6.0 | metallib, always |
+| Vertex layout (GPU-110) | [`VkVertexInputAttributeDescription`][vk-attr] by location | [`D3D12_INPUT_ELEMENT_DESC`][dx-elem], semantic `TEXCOORD` with the location as index | [`MTLVertexDescriptor`][mt-vdesc] by attribute index |
+| Pipeline (GPU-111) | [`VkGraphicsPipelineCreateInfo`][vk-pipe] with [`VkPipelineRenderingCreateInfo`][vk-prend] | [`D3D12_GRAPHICS_PIPELINE_STATE_DESC`][dx-pso] and a root signature that [allows the input layout][dx-rootsig] | [`makeRenderPipelineState`][mt-pso] |
+| Viewport, scissor (GPU-113) | [`VkViewport`][vk-viewport] with a negative height, set when the pass begins | [`RSSetViewports`][dx-viewport], [`RSSetScissorRects`][dx-scissor], set when the pass begins | nothing; the [viewport][mt-viewport] and [scissor][mt-scissor] defaults are the whole target |
+| Front face (GPU-112) | [`VK_FRONT_FACE_CLOCKWISE`][vk-front] | [`FrontCounterClockwise`][dx-raster] `FALSE` | [clockwise][mt-front], the default |
+| Vertex memory (GPU-040) | [`vkAllocateMemory`][vk-alloc], host-visible; [flush][vk-flush] | [`UPLOAD` heap][dx-heap] | [`makeBuffer`][mt-mkbuf], [shared storage][mt-shared] |
+| Bind pipeline (GPU-121) | [`vkCmdBindPipeline`][vk-bindp] | [`SetPipelineState`][dx-setpso], [`IASetPrimitiveTopology`][dx-topo] | [`setRenderPipelineState(_:)`][mt-setpso] |
+| Bind vertex buffer (GPU-122) | [`vkCmdBindVertexBuffers`][vk-bindv] | [`IASetVertexBuffers`][dx-setvb], delayed until the draw, because the [view holds the stride][dx-vbv] | [`setVertexBuffer(_:offset:index:)`][mt-setvb] |
+| Draw (GPU-123) | [`vkCmdDraw`][vk-draw] | [`DrawInstanced`][dx-draw] with one instance | [`drawPrimitives`][mt-draw] |
 | Hidden window (GPU-088) | [`wl_surface.frame`][wl-frame] on Wayland | the bounded [latency waitable][dx-lat] | the bounded [`nextDrawable()`][mt-next] |
 
 **Backend workarounds, invisible to the caller:**
@@ -352,6 +375,7 @@ One row per concept, with the upstream page for each API. Where no upstream stat
 | Presenting at all | `GPU_CAPABILITY_PRESENT` | offscreen work is unaffected; `gpu_swapchain_create` is `NOT_SUPPORTED` |
 | Presenting to one surface | `gpu_device_can_present` | try another adapter |
 | Buffer and texture sizes | `gpu_device_get_capabilities` | larger sizes are `NOT_SUPPORTED` |
+| A shader format | `GPU_CAPABILITY_SHADER_SPIRV`, `_DXIL`, `_METALLIB` | `gpu_shader_create` with that tag is `NOT_SUPPORTED`; the caller uses a format whose bit is set. With no bit set, the device can clear, copy and present but not draw |
 | Validation | `gpu_instance_is_validation_active` | misuse is not reported |
 | An adapter | the adapter count | the application decides (ADR-013) |
 
@@ -380,6 +404,18 @@ One row per concept, with the upstream page for each API. Where no upstream stat
 | Invalid, zero and maximum sizes | GPU-010 |
 | Buffer sizes are `uint64_t` | GPU-040 |
 
+| Requirement of #112 | Rule |
+|---|---|
+| Shader representation: a binary with a format tag | ADR-014, GPU-100 |
+| Committed SPIR-V, its source, no compiler in the build | ADR-014 Decisions 4 and 5 |
+| Shader module | GPU-101, GPU-103 |
+| Malformed or unsupported binary; what the backend checks itself | GPU-102 |
+| Vertex layout | GPU-110 |
+| Graphics pipeline | GPU-111, GPU-112 |
+| Vertex buffer and its binding | GPU-040, GPU-041, GPU-122 |
+| Viewport | GPU-113 |
+| Draw | GPU-123, GPU-124 |
+
 | Obligation of ADR-013 | Rule |
 |---|---|
 | `VK_ERROR_INCOMPATIBLE_DRIVER` is `NOT_SUPPORTED`, logged (Decision 1) | GPU-021 |
@@ -395,14 +431,157 @@ One row per concept, with the upstream page for each API. Where no upstream stat
 
 1. **The loader cannot tell a missing driver from a broken one.** Both are `NOT_SUPPORTED` or a count of 0 (ADR-013 Decision 5, *Known limit*).
 2. **One graphics queue family.** A Vulkan device whose graphics family cannot present to a surface answers `false`, even if another family could. Reopen when such a machine matters.
-3. **Behaviour without an upstream statement.** For Metal clear rounding (GPU-052), and for the cells of §13 that say so, none was found. The backend proves each with the shared test before it is accepted.
+3. **Behaviour without an upstream statement.** For Metal's rounding of clear values and shader outputs (GPU-052, GPU-112), for the points of GPU-103 and GPU-112 that say so, and for the cells of §13 that say so, none was found. The backend proves each with the shared test before it is accepted.
 4. **Destroying a Vulkan swapchain** needs its last presents to have finished, and a completed submission [does not prove that](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html). #111 chooses the mechanism. It also decides what `gpu_swapchain_destroy` does when the drain of §13 runs out of memory: it must not hang, and must not destroy an object that is still in use. The contract does not change.
 5. **Wayland pacing is not yet tried.** The spike (#106) checks that the callback fires as GPU-088 expects. A contradiction comes back here.
-6. **Not offered:** a query for device loss (each result already says it), copying a swapchain image, tearing or low-latency presentation, HDR and sRGB formats, a load operation that keeps contents, several swapchains in one present. Each is added when a caller needs it.
+6. **Not offered:** a query for device loss (each result already says it), copying a swapchain image, tearing or low-latency presentation, HDR and sRGB formats, a load operation that keeps contents, several swapchains in one present, setting the viewport or scissor, culling, primitives other than triangle lists, instancing, index buffers, a first vertex, several vertex buffers. Each is added when a caller needs it.
 
 ## 17. Migration
 
-`src/gpu/api.h` gains the declarations in §2 with #103; its allocator block does not change. Nothing calls the GPU API today, so no caller changes. `result.md` §4 gets a note for GPU-011.
+`src/gpu/api.h` gained the declarations in §2 with #103 and gains those of §18 with #113; its allocator block does not change. Part 2 only adds: no signature, struct layout or value of part 1 changes. Nothing calls the GPU API today, so no caller changes. `result.md` §4 has a note for GPU-011.
+
+---
+
+## 18. Part 2: types and signatures
+
+`src/gpu/api.h` gains these with #113. The rules of §3 apply to them unchanged: result order, threads, allocator, arguments, device loss.
+
+```c
+#define GPU_CAPABILITY_SHADER_SPIRV      (1u << 1)
+#define GPU_CAPABILITY_SHADER_DXIL       (1u << 2)
+#define GPU_CAPABILITY_SHADER_METALLIB   (1u << 3)
+#define GPU_BUFFER_USAGE_VERTEX          (1u << 1)
+
+#define GPU_SHADER_MAX_SIZE              (16u << 20)   /* bytes */
+#define GPU_VERTEX_MAX_ATTRIBUTES        16u
+#define GPU_VERTEX_MAX_STRIDE            2048u         /* bytes */
+
+/* GpuMemory gains GPU_MEMORY_UPLOAD = 2. */
+typedef enum GpuShaderFormat {
+    GPU_SHADER_FORMAT_NONE = 0, GPU_SHADER_FORMAT_SPIRV = 1, GPU_SHADER_FORMAT_DXIL = 2, GPU_SHADER_FORMAT_METALLIB = 3
+} GpuShaderFormat;
+typedef enum GpuShaderStage  { GPU_SHADER_STAGE_NONE = 0, GPU_SHADER_STAGE_VERTEX = 1, GPU_SHADER_STAGE_FRAGMENT = 2 } GpuShaderStage;
+typedef enum GpuVertexFormat {
+    GPU_VERTEX_FORMAT_NONE = 0, GPU_VERTEX_FORMAT_FLOAT32X2 = 1, GPU_VERTEX_FORMAT_FLOAT32X3 = 2, GPU_VERTEX_FORMAT_FLOAT32X4 = 3
+} GpuVertexFormat;
+
+typedef struct GpuShaderDesc {
+    const uint8_t *code; size_t code_size;   /* borrowed for the call; any alignment */
+    int32_t format, stage;                   /* GpuShaderFormat, GpuShaderStage */
+} GpuShaderDesc;
+typedef struct GpuVertexAttribute { uint32_t location; int32_t format; uint32_t offset; } GpuVertexAttribute;
+typedef struct GpuGraphicsPipelineDesc {
+    const GpuShader *vertex_shader, *fragment_shader;
+    const GpuVertexAttribute *attributes;    /* borrowed for the call */
+    uint32_t attribute_count, vertex_stride;
+    int32_t color_format;                    /* GpuFormat */
+    uint32_t reserved;                       /* 0 */
+} GpuGraphicsPipelineDesc;
+
+EngineResult gpu_shader_create(GpuShader **out, GpuDevice *device, const EngineAllocator *allocator, const GpuShaderDesc *desc);
+void         gpu_shader_destroy(GpuShader *shader);
+EngineResult gpu_graphics_pipeline_create(GpuPipeline **out, GpuDevice *device, const EngineAllocator *allocator, const GpuGraphicsPipelineDesc *desc);
+void         gpu_pipeline_destroy(GpuPipeline *pipeline);
+
+EngineResult gpu_cmd_bind_pipeline(GpuCommandBuffer *cmd, GpuPipeline *pipeline);
+EngineResult gpu_cmd_bind_vertex_buffer(GpuCommandBuffer *cmd, GpuBuffer *buffer, uint64_t offset);
+EngineResult gpu_cmd_draw(GpuCommandBuffer *cmd, uint32_t vertex_count);
+```
+
+---
+
+## 19. Shaders
+
+**GPU-100 (formats).** A shader is a binary compiled offline, with a tag that names its format (ADR-014): `SPIRV`, `DXIL` or `METALLIB`. The device's capability flags say which tags it accepts. A caller selects its binary by the flags, never by backend, and handles the case that none is set. A Vulkan device always accepts `SPIRV`, a Metal device always `METALLIB`. A D3D12 device accepts `DXIL` only if its [highest shader model](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_feature_data_shader_model) is at least 6.0, because feature level 11_0 [lists shader model "6.0/5.1"](https://learn.microsoft.com/en-us/windows/win32/direct3d12/hardware-feature-levels). *Test:* on Vulkan the `SPIRV` bit is set and the other two are not.
+
+**GPU-101 (`gpu_shader_create`).** Makes a shader from `code_size` bytes at `code`. The bytes need no alignment and are not used after the call returns; a backend copies what it needs through `allocator`. The binary contains exactly one entry point, of the stage that `stage` names; its name is free, and the backend finds it.
+The checks run in this order, and the first that fails decides the result:
+1. `INVALID_ARGUMENT`: an argument that breaks GPU-015; `code` is `NULL`; `code_size` is 0; `format` or `stage` is `NONE` or unknown.
+2. `NOT_SUPPORTED`: `code_size` is above `GPU_SHADER_MAX_SIZE`, or the device does not accept the format. No byte of `code` is read.
+3. The checks of GPU-102: first those that give `INVALID_ARGUMENT` (the binary is malformed, holds no entry point or several, or one of another stage), then those that give `NOT_SUPPORTED` (it needs something this contract does not offer).
+4. The driver: `NOT_SUPPORTED` when the device is lost (GPU-016) or the driver refuses the binary, `OUT_OF_MEMORY` for lack of memory.
+
+Steps 1 to 3 do not call the allocator, so lack of memory never hides their result. Step 2 comes before the `INVALID_ARGUMENT` results of step 3, because a backend cannot judge a format it does not know, and must not walk a binary of unlimited size. A binary counts as malformed only once it is examined, so CORE-RESULT-012 still holds. So a size above the maximum is `NOT_SUPPORTED` even if it is not a multiple of 4, and `DXIL` bytes on a Vulkan device are `NOT_SUPPORTED` whether or not they are damaged.
+
+*Test:* the same bytes with each known tag and an unknown one; malformed bytes with a tag the device does not accept; `code` at an odd address; sizes 0, `GPU_SHADER_MAX_SIZE + 1` and `SIZE_MAX`, with a counting allocator.
+
+**GPU-102 (what the backend checks itself).** A driver need not reject a bad binary. Core Vulkan [assumes correct use; anything else is undefined and may end the program](https://docs.vulkan.org/spec/latest/chapters/fundamentals.html), and the code [must be valid SPIR-V](https://docs.vulkan.org/refpages/latest/refpages/source/VkShaderModuleCreateInfo.html). So the Vulkan and D3D12 backends check the binary, in every build type, before the driver sees it; Metal is described below. Every length read from the binary is compared with the bytes that remain before it is used, without a sum that can overflow.
+
+The Vulkan backend walks the whole module once. The layout is SPIR-V's [physical layout](https://registry.khronos.org/SPIR-V/specs/unified1/SPIRV.html), the values are [those of its header](https://github.com/KhronosGroup/SPIRV-Headers/blob/vulkan-sdk-1.4.370.0/include/spirv/unified1/spirv.h):
+
+| Check | Otherwise |
+|---|---|
+| `code_size` is a multiple of 4 and holds the 5-word header | IA |
+| the first word is `0x07230203` in [the host's byte order](https://docs.vulkan.org/spec/latest/appendices/spirvenv.html) | IA |
+| the version word is `0x00010000` (1.0) to `0x00010600` (1.6) with its lowest and highest bytes 0; 1.6 is the highest that [Vulkan 1.3 must accept](https://docs.vulkan.org/guide/latest/versions.html) | NS |
+| every instruction has a word count of at least 1 that stays inside the module, and enough words for the fields read here | IA |
+| exactly one `OpEntryPoint`; its execution model is `Vertex` or `Fragment` as `stage` says; its name is terminated inside the instruction | IA |
+| the function that the entry point names is defined; each `OpFunction` is closed by an `OpFunctionEnd` before the next one and before the module ends | IA |
+| every `OpCapability` is `Matrix` or `Shader`; there is no `OpExtension`. Vulkan forbids [a capability or extension that the device does not support](https://docs.vulkan.org/refpages/latest/refpages/source/VkShaderModuleCreateInfo.html) | NS |
+| every `OpVariable` has storage class `Input`, `Output`, `Private` or `Function`. The others are resources and push constants, which part 2 cannot bind | NS |
+
+If a module breaks several rows, all IA rows come before the NS rows (GPU-101, step 3). The function row finds a module that was cut between two instructions, since [function definitions come last](https://registry.khronos.org/SPIR-V/specs/unified1/SPIRV.html). One cut is not found: after a complete entry point, when a function that it calls is lost. Finding it needs a table of IDs, and it belongs to *What remains undefined* below.
+
+A D3D12 backend checks the [container's header](https://github.com/microsoft/DirectXShaderCompiler/blob/v1.10.2611/include/dxc/DxilContainer/DxilContainer.h): its four-character code, its size against `code_size`, each part's offset and size, and the shader kind. A Metal backend has no documented file format to scan, so it loads the library first and then requires one name in [`functionNames`](https://developer.apple.com/documentation/metal/mtllibrary/functionnames) and the right [`functionType`](https://developer.apple.com/documentation/metal/mtlfunction/functiontype); a library that loads and breaks either is `INVALID_ARGUMENT`.
+
+**A Metal library that does not load** follows the driver rule of GPU-101 step 4: `OUT_OF_MEMORY` when the error reports lack of memory, otherwise `NOT_SUPPORTED`, logged with the error's text. It is `INVALID_ARGUMENT` only when the error proves that the bytes are malformed. [The documented error codes](https://developer.apple.com/documentation/metal/mtllibraryerror-swift.struct/code) are compile failure and warning, file or function not found, unsupported and internal; none says "damaged library", so today none gives that proof. This is the one place where formats differ: damaged `SPIRV` or `DXIL` that fails a check above is always `INVALID_ARGUMENT`, damaged `METALLIB` may be `NOT_SUPPORTED`. A portable caller treats both as "this binary cannot be used".
+
+**What remains undefined.** A binary that passes these checks but is still invalid may be refused by shader or pipeline creation with `NOT_SUPPORTED`, or be undefined behaviour. Vulkan's validation layer [passes modules to `spirv-val`](https://github.com/KhronosGroup/Vulkan-ValidationLayers/blob/vulkan-sdk-1.4.370.0/docs/shader_validation.md), so a Debug run with GPU-022 reports it. A shader binary is therefore as trusted as the program itself (ADR-014 Decision 6). *Test:* empty, one byte short, a module with a single function truncated at every word, wrong and byte-swapped magic, versions 0, 1.0, 1.6 and 1.7, word count 0, word count past the end, no entry point, two, the wrong stage, an unterminated name, a foreign capability, an extension, a uniform variable; ASan and UBSan stay silent and no validation message appears. For `METALLIB`, damaged bytes give either code and never a shader.
+
+**GPU-103 (shader lifetime).** A shader is used only while `gpu_graphics_pipeline_create` runs. It may be destroyed as soon as that call returns, without waiting, and it may be used for several pipelines. *Upstream:* Vulkan allows this [while pipelines made from the module are in use](https://docs.vulkan.org/refpages/latest/refpages/source/vkDestroyShaderModule.html). For D3D12 no upstream statement was found that a pipeline state copies its bytecode, so that backend's pipeline keeps the bytes alive unless the test proves it unnecessary. A Metal pipeline is made from [function objects](https://developer.apple.com/documentation/metal/mtlrenderpipelinedescriptor/vertexfunction) that the backend can retain. *Test:* destroy both shaders right after creating the pipeline, then draw.
+
+---
+
+## 20. Graphics pipeline
+
+**GPU-110 (vertex layout).** One vertex buffer holds all attributes, interleaved, advancing once per vertex. `attribute_count` is 1 to `GPU_VERTEX_MAX_ATTRIBUTES`. Each `location` is below `GPU_VERTEX_MAX_ATTRIBUTES` and used once. `vertex_stride` is a multiple of 4, from 4 to `GPU_VERTEX_MAX_STRIDE`. Each `offset` is a multiple of 4, and the attribute ends inside the stride (`offset <= stride` and `format size <= stride - offset`). Anything else is `INVALID_ARGUMENT`: the limits are constants and not capabilities, so a caller has one code path. The formats are 2, 3 or 4 floats of 32 bits, 8, 12 or 16 bytes.
+
+`location` is what the shader declares: `layout(location = n)` in GLSL, the semantic `TEXCOORDn` in HLSL (also [what SPIRV-Cross writes](https://github.com/KhronosGroup/SPIRV-Cross/blob/vulkan-sdk-1.4.370.0/spirv_hlsl.cpp#L1060)), `[[attribute(n)]]` [in MSL](https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf). An attribute that the shader does not read is allowed.
+
+*Upstream, the smallest limit wins:*
+
+| | Vulkan | D3D12 | Metal |
+|---|---|---|---|
+| Attributes | [at least 16](https://docs.vulkan.org/spec/latest/chapters/limits.html) | [32](https://learn.microsoft.com/en-us/windows/win32/direct3d12/constants) | [31](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf) |
+| Stride | [at least 2048](https://docs.vulkan.org/spec/latest/chapters/limits.html) | [2048](https://learn.microsoft.com/en-us/windows/win32/direct3d12/constants) for the structure | [no limit](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf) |
+| Alignment | [the component's 4 bytes](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdDraw.html) | [4 bytes](https://microsoft.github.io/DirectX-Specs/d3d/archive/D3D11_3_FunctionalSpec.htm) for 32-bit components | [4 bytes](https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf) on some GPU families |
+| The three formats | [mandatory](https://docs.vulkan.org/spec/latest/chapters/formats.html) | [required](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/format-support-for-direct3d-11-0-feature-level-hardware) | [`MTLVertexFormat`](https://developer.apple.com/documentation/metal/mtlvertexformat) |
+
+*Test:* each limit exact and one past it, a repeated location, `offset` of `UINT32_MAX - 3`.
+
+**GPU-111 (`gpu_graphics_pipeline_create`).** Makes an immutable pipeline from a vertex shader, a fragment shader, the layout and the format of the colour target. `INVALID_ARGUMENT`: a `NULL` shader, a shader in the wrong field, objects of another device, a layout that breaks GPU-110, a `color_format` that is `NONE` or unknown. A driver failure other than lack of memory is `NOT_SUPPORTED`. The call may be slow; the caller makes pipelines before the frame loop. Like a buffer, a pipeline is destroyed only after the submissions that use it have finished (GPU-014).
+
+The two shaders fit each other and the layout: the vertex shader's inputs are all in the layout, and the fragment shader's inputs are all written by the vertex shader with the same type. Each API demands this in its own words, for example [Vulkan's interface matching](https://docs.vulkan.org/spec/latest/chapters/interfaces.html). The engine does not check it, because that is reflection. A mismatch may be refused with `NOT_SUPPORTED` or be undefined; validation reports it. *Test:* each argument; create, destroy, balanced allocator.
+
+**GPU-112 (fixed state).** Not in the description, the same everywhere: triangle lists, filled, both faces drawn, clipped at the depth range, no depth or stencil, one sample, no blending, all four channels written. The fragment shader's output at location 0 (`SV_Target0`, `[[color(0)]]`) goes to the colour target and is converted as in GPU-052, except that a NaN's result is not specified. Because both faces are drawn, winding does not change **which pixels** are drawn. Each of these becomes a field when a caller needs another value.
+
+A fragment shader can still see the winding, through `gl_FrontFacing` ([SPIR-V's `FrontFacing`](https://docs.vulkan.org/refpages/latest/refpages/source/FrontFacing.html)), `SV_IsFrontFace` or `[[front_facing]]`. So the front face is fixed too: a triangle is front-facing when its vertices run **clockwise as seen on the target**, with row 0 at the top. In the clip space of GPU-113, with Y up, that is also clockwise. *Upstream:*
+- Vulkan: the backend sets [`VK_FRONT_FACE_CLOCKWISE`](https://docs.vulkan.org/refpages/latest/refpages/source/VkFrontFace.html). The face follows from the sign of the area [in framebuffer coordinates](https://docs.vulkan.org/spec/latest/chapters/primsrast.html), which is after the viewport. The negative height of GPU-113 is therefore already included, and the backend MUST NOT swap the value to make up for it.
+- D3D12: `FrontCounterClockwise` is `FALSE`, its default; the order is judged [on the render target](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_rasterizer_desc).
+- Metal: [clockwise is the default](https://developer.apple.com/documentation/metal/mtlrendercommandencoder/setfrontfacing(_:)). That the order is judged on the target: no upstream statement; the backend proves it with the shared test.
+
+*Test:* the same triangle with both windings covers the same pixels; a fragment shader that writes one colour for a front face and another for a back face gives the front colour for the clockwise one.
+
+**GPU-113 (clip space and viewport).** The vertex shader writes a clip-space position. After division by `w`, x runs from -1 (left) to 1 (right), y from -1 (bottom) to **1 (top)**, z from 0 to 1. This maps to the whole colour target, whose row 0 is the top (GPU-053). The viewport and the scissor rectangle always cover the whole target of the current pass; there is no call to set them. *Upstream:* this is the space of [Direct3D](https://learn.microsoft.com/en-us/windows/win32/direct3d11/d3d10-graphics-programming-guide-rasterizer-stage-getting-started) and [Metal](https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf). The Vulkan backend reaches it with [a viewport of negative height whose `y` is the target's height](https://docs.vulkan.org/refpages/latest/refpages/source/VkViewport.html), core since 1.1, so shader sources contain no flip. A viewport of `max_texture_dimension_2d` is allowed, because Vulkan's viewport limit [covers the largest attachment](https://docs.vulkan.org/spec/latest/chapters/limits.html). *Test:* a triangle in the upper left quarter colours the first rows of the readback, and only their left half.
+
+---
+
+## 21. Binding and drawing
+
+**GPU-121 (`gpu_cmd_bind_pipeline`).** Selects the pipeline for the following draws of this pass. Outside a render pass it is `INVALID_STATE`. A pipeline whose `color_format` differs from the format of the pass's target is `INVALID_ARGUMENT`; this check needs the pass, so it comes after the state check. A swapchain's format is known only after configure (GPU-082) and may change with the next one: the caller compares it and makes a new pipeline if it differs. Bindings end with the pass, because in Metal they [belong to the encoder](https://developer.apple.com/documentation/metal/mtlrendercommandencoder/setrenderpipelinestate(_:)); each pass binds again. *Test:* before, inside and after a pass; a BGRA8 pipeline on an RGBA8 target.
+
+**GPU-122 (`gpu_cmd_bind_vertex_buffer`).** Selects the buffer and the byte `offset` at which vertex 0 starts. Outside a render pass it is `INVALID_STATE`. A buffer without `VERTEX` usage, an `offset` that is not a multiple of 4, or one that is not below the buffer's size is `INVALID_ARGUMENT`. The pipeline and the buffer may be bound in either order. Binding again replaces the earlier one. *Test:* `offset` at size - 4, at size and near `UINT64_MAX`; both orders.
+
+**GPU-123 (`gpu_cmd_draw`).** Draws `vertex_count / 3` triangles from the bound buffer. The checks run in this order:
+1. `vertex_count` is 0 or not a multiple of 3: `INVALID_ARGUMENT`.
+2. Outside a render pass, or no pipeline or no vertex buffer bound in this pass: `INVALID_STATE`.
+3. The vertices do not fit: `INVALID_ARGUMENT`. With `end` the largest `offset + format size` of the layout, the last byte is computed in `uint64_t` as `(vertex_count - 1) * vertex_stride + end` and compared with `buffer size - bound offset`. It cannot overflow, because the stride is at most 2048. The backend always checks this: a read outside the buffer is [invalid in Vulkan](https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdDraw.html) unless robust access is enabled.
+4. The same number is above `UINT32_MAX`: `NOT_SUPPORTED`, because D3D12's view [holds its size in a `UINT`](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_vertex_buffer_view).
+
+There is no first-vertex parameter. The vertex index in the shader would start at that value [in Vulkan](https://docs.vulkan.org/spec/latest/chapters/interfaces.html) and [in Metal](https://developer.apple.com/documentation/metal/mtlrendercommandencoder/drawprimitives(type:vertexstart:vertexcount:)), but at 0 [in Direct3D](https://microsoft.github.io/DirectX-Specs/d3d/archive/D3D11_3_FunctionalSpec.htm). The offset of GPU-122 selects the start, and the index starts at 0 everywhere. *Test:* counts 0, 1, 3, 4 and `UINT32_MAX`; the last fitting count and three more; a rebind to a pipeline with a larger stride; a draw in a second pass without binding. Check 4 needs a buffer above 4 GiB, which a test machine may not have. The backend therefore computes checks 3 and 4 in one private function that takes only numbers, and a test calls it without a device: a last byte of `UINT32_MAX` passes and `UINT32_MAX + 1` is `NOT_SUPPORTED`. No shared test proves check 4 through `gpu_cmd_draw`.
+
+**GPU-124 (what a draw covers).** A pixel whose centre is inside the triangle and at least one pixel away from every edge is drawn; one whose centre is outside and at least one pixel away is not. Closer to an edge the result is not specified, because the APIs snap vertices to grids of different precision: Vulkan promises [at least 4 bits](https://docs.vulkan.org/spec/latest/chapters/limits.html), Direct3D [uses 8](https://microsoft.github.io/DirectX-Specs/d3d/archive/D3D11_3_FunctionalSpec.htm). Interpolated values are not exact either. A shared test therefore compares pixels away from the edges, against a constant colour or with a tolerance. *Test:* a triangle over the clear colour, pixels inside and outside (#113).
+
 
 [vk-inst]: https://docs.vulkan.org/refpages/latest/refpages/source/vkCreateInstance.html
 [vk-enum]: https://docs.vulkan.org/refpages/latest/refpages/source/vkEnumeratePhysicalDevices.html
@@ -430,6 +609,17 @@ One row per concept, with the upstream page for each API. Where no upstream stat
 [vk-acq]: https://docs.vulkan.org/refpages/latest/refpages/source/vkAcquireNextImageKHR.html
 [vk-result]: https://docs.vulkan.org/refpages/latest/refpages/source/VkResult.html
 [vk-present]: https://docs.vulkan.org/refpages/latest/refpages/source/vkQueuePresentKHR.html
+[vk-shader]: https://docs.vulkan.org/refpages/latest/refpages/source/VkShaderModuleCreateInfo.html
+[vk-spirv]: https://docs.vulkan.org/guide/latest/versions.html
+[vk-attr]: https://docs.vulkan.org/refpages/latest/refpages/source/VkVertexInputAttributeDescription.html
+[vk-pipe]: https://docs.vulkan.org/refpages/latest/refpages/source/VkGraphicsPipelineCreateInfo.html
+[vk-prend]: https://docs.vulkan.org/refpages/latest/refpages/source/VkPipelineRenderingCreateInfo.html
+[vk-viewport]: https://docs.vulkan.org/refpages/latest/refpages/source/VkViewport.html
+[vk-front]: https://docs.vulkan.org/refpages/latest/refpages/source/VkFrontFace.html
+[vk-flush]: https://docs.vulkan.org/refpages/latest/refpages/source/vkFlushMappedMemoryRanges.html
+[vk-bindp]: https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdBindPipeline.html
+[vk-bindv]: https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdBindVertexBuffers.html
+[vk-draw]: https://docs.vulkan.org/refpages/latest/refpages/source/vkCmdDraw.html
 [wl-frame]: https://gitlab.freedesktop.org/wayland/wayland/-/blob/1.24.0/protocol/wayland.xml#L1566-1602
 [dx-factory]: https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_3/nf-dxgi1_3-createdxgifactory2
 [dx-enum]: https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgifactory1-enumadapters1
@@ -460,6 +650,19 @@ One row per concept, with the upstream page for each API. Where no upstream stat
 [dx-present]: https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiswapchain-present
 [dx-scaling]: https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_2/ne-dxgi1_2-dxgi_scaling
 [dx-pbar]: https://learn.microsoft.com/en-us/windows/win32/direct3d12/using-resource-barriers-to-synchronize-resource-states-in-direct3d-12
+[dx-shader]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_shader_bytecode
+[dx-sm]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_feature_data_shader_model
+[dx-elem]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_input_element_desc
+[dx-pso]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_graphics_pipeline_state_desc
+[dx-rootsig]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_root_signature_flags
+[dx-viewport]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-rssetviewports
+[dx-scissor]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-rssetscissorrects
+[dx-raster]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_rasterizer_desc
+[dx-setpso]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-setpipelinestate
+[dx-topo]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-iasetprimitivetopology
+[dx-setvb]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-iasetvertexbuffers
+[dx-vbv]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ns-d3d12-d3d12_vertex_buffer_view
+[dx-draw]: https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12graphicscommandlist-drawinstanced
 [mt-devices]: https://developer.apple.com/documentation/metal/mtlcopyalldevices()
 [mt-name]: https://developer.apple.com/documentation/metal/mtldevice/name
 [mt-ws]: https://developer.apple.com/documentation/metal/mtldevice/recommendedmaxworkingsetsize
@@ -486,3 +689,13 @@ One row per concept, with the upstream page for each API. Where no upstream stat
 [mt-cond]: https://developer.apple.com/documentation/foundation/nscondition/wait(until:)
 [mt-present]: https://developer.apple.com/documentation/metal/mtlcommandbuffer/present(_:)
 [mt-sync]: https://developer.apple.com/documentation/quartzcore/cametallayer/displaysyncenabled
+[mt-lib]: https://developer.apple.com/documentation/metal/mtldevice/makelibrary(data:)
+[mt-func]: https://developer.apple.com/documentation/metal/mtllibrary/makefunction(name:)
+[mt-vdesc]: https://developer.apple.com/documentation/metal/mtlvertexdescriptor
+[mt-pso]: https://developer.apple.com/documentation/metal/mtldevice/makerenderpipelinestate(descriptor:)
+[mt-viewport]: https://developer.apple.com/documentation/metal/mtlrendercommandencoder/setviewport(_:)
+[mt-scissor]: https://developer.apple.com/documentation/metal/mtlrendercommandencoder/setscissorrect(_:)
+[mt-front]: https://developer.apple.com/documentation/metal/mtlrendercommandencoder/setfrontfacing(_:)
+[mt-setpso]: https://developer.apple.com/documentation/metal/mtlrendercommandencoder/setrenderpipelinestate(_:)
+[mt-setvb]: https://developer.apple.com/documentation/metal/mtlrendercommandencoder/setvertexbuffer(_:offset:index:)
+[mt-draw]: https://developer.apple.com/documentation/metal/mtlrendercommandencoder/drawprimitives(type:vertexstart:vertexcount:)

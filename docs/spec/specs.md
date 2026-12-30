@@ -899,6 +899,8 @@ The format list MUST be extensible.
 
 # 28. Shaders
 
+> Decided in ADR-014 (offline-compiled binaries with a format tag) and `core/gpu.md` part 2.
+
 The shader abstraction MUST not initially depend on one source language.
 
 Potential pipeline:
@@ -1810,6 +1812,8 @@ ADR-006: Dynamic backend loading
 ADR-007: Shader representation
 ADR-008: Resource lifetime model
 ```
+
+The list names topics, not files. Shader representation is decided in ADR-014; ADR-007 stays unused.
 
 ---
 
