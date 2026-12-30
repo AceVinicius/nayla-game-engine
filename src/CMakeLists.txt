@@ -22,12 +22,15 @@ endforeach()
 
 # ADR-013 Decision 4 (PLAT-INV-4): no library links a GPU backend, and no GPU
 # backend links a platform backend.
-set(_nayla_gpu_backends engine_gpu_none)
+set(_nayla_gpu_backends engine_gpu_none engine_gpu_vulkan)
 foreach(_forbidden IN ITEMS engine_gpu ${_nayla_gpu_backends})
   forbid_transitive_link(engine_renderer ${_forbidden} PLAT-INV-4)
   forbid_transitive_link(engine_core ${_forbidden} PLAT-INV-4)
 endforeach()
 foreach(_backend IN LISTS _nayla_gpu_backends)
+  if(NOT TARGET ${_backend})
+    continue()
+  endif()
   foreach(_forbidden IN LISTS _nayla_platform_backends)
     forbid_transitive_link(${_backend} ${_forbidden} PLAT-INV-4)
   endforeach()

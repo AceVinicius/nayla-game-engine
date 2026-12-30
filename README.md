@@ -97,6 +97,7 @@ nayla-game-engine/
 
 - C17/C23 compiler (gcc, clang, or MSVC)
 - CMake 4.3+
+- Linux: the Vulkan development package (`libvulkan-dev`), or `-DNAYLA_GPU_BACKEND=none` to build without a GPU backend
 
 ### Build Modes
 

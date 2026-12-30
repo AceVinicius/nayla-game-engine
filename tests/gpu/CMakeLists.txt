@@ -10,3 +10,9 @@ endforeach()
 
 # ADR-013 Decision 5: a test that needs a GPU is registered only when
 # NAYLA_GPU_BACKEND is a real backend, so a none build has nothing to skip.
+if(NOT NAYLA_GPU_BACKEND STREQUAL "none")
+  add_executable(test_gpu_link link.c)
+  nayla_target_warnings(test_gpu_link)
+  target_link_libraries(test_gpu_link PRIVATE engine_gpu)
+  add_test(NAME contract/gpu_link COMMAND test_gpu_link)
+endif()
