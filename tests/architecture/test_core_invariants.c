@@ -172,6 +172,12 @@ static const Check checks[] = {
                  "'// #if VULKAN' '/*' '#ifdef METAL' '*/' '#if FOO /* not Vulkan */' 'int metal;'"),
     {"no GPU SDK branching (#if on Vulkan, D3D12 or Metal) in core and renderer", SCAN("gpu", BOTH)},
 
+    /* ADR-013 Decision 5: CI never declares a missing GPU. */
+    {"guard: ci.yml and tools/ exist",
+     "test ! -f " Q(NAYLA_REPO_ROOT "/.github/workflows/ci.yml") " || test ! -d " Q(NAYLA_REPO_ROOT "/tools")},
+    {"ADR-013: no NAYLA_TEST_NO_GPU in the workflows or tools/",
+     "grep -rn 'NAYLA_TEST_NO_GPU' " Q(NAYLA_REPO_ROOT "/.github") " " Q(NAYLA_REPO_ROOT "/tools")},
+
     /* PLAT-INV-3(c): the same lists forbid_platform_os_sdk reads at build time,
      * over every OS backend directory whichever backend is selected. A missing
      * directory makes grep exit 2, which counts as a pass, so it is guarded. */

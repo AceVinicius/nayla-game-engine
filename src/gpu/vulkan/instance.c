@@ -1,16 +1,271 @@
-/* gpu_instance_create of engine_gpu_vulkan: a stub until #107. */
+/* Instance and adapters (GPU-020 .. GPU-024). Vulkan host-allocation callbacks
+ * are not used (the allocator block of api.h allows it). */
 
-#include <vulkan/vulkan.h>
+#include <string.h>
 
 #include "src/gpu/args.h"
+#include "src/gpu/vulkan/convert.h"
+#include "src/gpu/vulkan/instance.h"
+
+#define VALIDATION_LAYER "VK_LAYER_KHRONOS_validation"
+
+static VKAPI_ATTR VkBool32 VKAPI_CALL on_message(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+                                                 VkDebugUtilsMessageTypeFlagsEXT types,
+                                                 const VkDebugUtilsMessengerCallbackDataEXT *data, void *user_data) {
+    (void)types;
+    gpu_vk_messages_push(user_data,
+                         severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT ? ENGINE_LOG_LEVEL_ERROR
+                                                                                    : ENGINE_LOG_LEVEL_WARN,
+                         data ? data->pMessage : NULL);
+    return VK_FALSE; /* the specification reserves VK_TRUE for layer development */
+}
+
+static VkResult query_layers(const void *context, uint32_t *count, void *items) {
+    (void)context;
+    return vkEnumerateInstanceLayerProperties(count, items);
+}
+
+static VkResult query_extensions(const void *context, uint32_t *count, void *items) {
+    (void)context;
+    return vkEnumerateInstanceExtensionProperties(NULL, count, items);
+}
+
+/* Logs why a driver call of gpu_instance_create failed, and returns `result`.
+ * An allocator that returned NULL is not logged. */
+static EngineResult fail(const GpuInstance *instance, const char *what, VkResult driver, EngineResult result) {
+    if (driver != VK_SUCCESS) {
+        ENGINE_LOG_ERROR(instance->logger, "Gpu", "%s failed: %s (%d)", what, gpu_vk_result_name(driver), (int)driver);
+    } else if (result != ENGINE_RESULT_OUT_OF_MEMORY) {
+        ENGINE_LOG_ERROR(instance->logger, "Gpu", "%s failed: the driver reported an impossible list", what);
+    }
+    (void)instance;
+    (void)what;
+    return result;
+}
+
+static EngineResult find_extensions(const GpuInstance *instance, bool *out_portability, bool *out_debug_utils) {
+    void *items = NULL;
+    uint32_t count = 0;
+    VkResult driver = VK_SUCCESS;
+    EngineResult result = gpu_vk_list(instance->allocator, query_extensions, NULL, sizeof(VkExtensionProperties),
+                                      GPU_VK_MAX_PROPERTIES, &items, &count, &driver);
+    if (result != ENGINE_RESULT_SUCCESS) {
+        return fail(instance, "vkEnumerateInstanceExtensionProperties", driver, result);
+    }
+    const VkExtensionProperties *extensions = items;
+    for (uint32_t i = 0; i < count; i++) {
+        /* Bounded: the driver's name need not be terminated. */
+        const char *name = extensions[i].extensionName;
+        *out_portability |= strncmp(name, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME, VK_MAX_EXTENSION_NAME_SIZE) == 0;
+        *out_debug_utils |= strncmp(name, VK_EXT_DEBUG_UTILS_EXTENSION_NAME, VK_MAX_EXTENSION_NAME_SIZE) == 0;
+    }
+    engine_free(instance->allocator, items);
+    return ENGINE_RESULT_SUCCESS;
+}
+
+static EngineResult find_validation_layer(const GpuInstance *instance, bool *out_found) {
+    void *items = NULL;
+    uint32_t count = 0;
+    VkResult driver = VK_SUCCESS;
+    EngineResult result = gpu_vk_list(instance->allocator, query_layers, NULL, sizeof(VkLayerProperties),
+                                      GPU_VK_MAX_PROPERTIES, &items, &count, &driver);
+    if (result != ENGINE_RESULT_SUCCESS) {
+        return fail(instance, "vkEnumerateInstanceLayerProperties", driver, result);
+    }
+    const VkLayerProperties *layers = items;
+    for (uint32_t i = 0; i < count; i++) {
+        *out_found |= strncmp(layers[i].layerName, VALIDATION_LAYER, VK_MAX_EXTENSION_NAME_SIZE) == 0;
+    }
+    engine_free(instance->allocator, items);
+    return ENGINE_RESULT_SUCCESS;
+}
+
+static EngineResult create_vk_instance(GpuInstance *instance, uint32_t flags) {
+    bool portability = false, debug_utils = false, layer = false;
+    EngineResult result = find_extensions(instance, &portability, &debug_utils);
+    if (result != ENGINE_RESULT_SUCCESS) {
+        return result;
+    }
+    const bool wanted = (flags & GPU_INSTANCE_VALIDATION) != 0;
+    if (wanted) {
+        result = find_validation_layer(instance, &layer);
+        if (result != ENGINE_RESULT_SUCCESS) {
+            return result;
+        }
+    }
+    const bool validate = layer && debug_utils;
+    if (wanted && !validate) {
+        ENGINE_LOG_WARN(instance->logger, "Gpu", "validation requested but not available: " VALIDATION_LAYER
+                                                 " or " VK_EXT_DEBUG_UTILS_EXTENSION_NAME " is missing");
+    }
+
+    const char *extensions[2];
+    uint32_t extension_count = 0;
+    VkInstanceCreateFlags create_flags = 0;
+    if (portability) {
+        /* GPU-023: without it, portability drivers are filtered out. */
+        extensions[extension_count++] = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
+        create_flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    }
+    if (validate) {
+        extensions[extension_count++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+    }
+    const VkDebugUtilsMessengerCreateInfoEXT messenger_info = {
+        .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
+        .messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
+                           VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
+        /* Not GENERAL: that is the loader's own reporting, not validation. */
+        .messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+                       VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT,
+        .pfnUserCallback = on_message,
+        .pUserData = &instance->messages,
+    };
+    const VkApplicationInfo application = {
+        .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
+        .pEngineName = "nayla",
+        .apiVersion = VK_API_VERSION_1_3,
+    };
+    const char *layers[1] = {VALIDATION_LAYER};
+    const VkInstanceCreateInfo create_info = {
+        .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+        /* Reports about vkCreateInstance and vkDestroyInstance themselves. */
+        .pNext = validate ? &messenger_info : NULL,
+        .flags = create_flags,
+        .pApplicationInfo = &application,
+        .enabledLayerCount = validate ? 1u : 0u,
+        .ppEnabledLayerNames = layers,
+        .enabledExtensionCount = extension_count,
+        .ppEnabledExtensionNames = extensions,
+    };
+    VkResult driver = vkCreateInstance(&create_info, NULL, &instance->vk);
+    if (driver != VK_SUCCESS) {
+        instance->vk = VK_NULL_HANDLE;
+        if (driver == VK_ERROR_INCOMPATIBLE_DRIVER) {
+            ENGINE_LOG_WARN(instance->logger, "Gpu", "no usable Vulkan driver: %s", gpu_vk_result_name(driver));
+            return gpu_vk_create_result(driver);
+        }
+        return fail(instance, "vkCreateInstance", driver, gpu_vk_create_result(driver));
+    }
+    if (!validate) {
+        return ENGINE_RESULT_SUCCESS;
+    }
+    const PFN_vkCreateDebugUtilsMessengerEXT create_messenger =
+        (PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(instance->vk, "vkCreateDebugUtilsMessengerEXT");
+    instance->destroy_messenger =
+        (PFN_vkDestroyDebugUtilsMessengerEXT)vkGetInstanceProcAddr(instance->vk, "vkDestroyDebugUtilsMessengerEXT");
+    if (!create_messenger || !instance->destroy_messenger) {
+        return fail(instance, "vkGetInstanceProcAddr(debug utils)", VK_ERROR_EXTENSION_NOT_PRESENT,
+                    ENGINE_RESULT_INVALID_STATE);
+    }
+    driver = create_messenger(instance->vk, &messenger_info, NULL, &instance->messenger);
+    if (driver != VK_SUCCESS) {
+        instance->messenger = VK_NULL_HANDLE;
+        return fail(instance, "vkCreateDebugUtilsMessengerEXT", driver, gpu_vk_failure_result(driver));
+    }
+    return ENGINE_RESULT_SUCCESS;
+}
+
+static EngineResult take_adapter_snapshot(GpuInstance *instance) {
+    VkPhysicalDevice *devices = NULL;
+    uint32_t count = 0;
+    VkResult driver = VK_SUCCESS;
+    EngineResult result = gpu_vk_list_physical_devices(instance->allocator, vkEnumeratePhysicalDevices, instance->vk,
+                                                       &devices, &count, &driver);
+    if (result != ENGINE_RESULT_SUCCESS) {
+        return fail(instance, "vkEnumeratePhysicalDevices", driver, result);
+    }
+    if (count == 0) {
+        ENGINE_LOG_WARN(instance->logger, "Gpu", "no GPU adapter was found (%s)", gpu_vk_result_name(driver));
+        return ENGINE_RESULT_SUCCESS;
+    }
+    instance->adapters = engine_alloc(instance->allocator, (size_t)count * sizeof *instance->adapters,
+                                      ENGINE_ALLOCATOR_DEFAULT_ALIGNMENT);
+    if (!instance->adapters) {
+        engine_free(instance->allocator, devices);
+        return ENGINE_RESULT_OUT_OF_MEMORY;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        VkPhysicalDeviceProperties properties;
+        VkPhysicalDeviceMemoryProperties memory;
+        vkGetPhysicalDeviceProperties(devices[i], &properties);
+        vkGetPhysicalDeviceMemoryProperties(devices[i], &memory);
+        instance->adapters[i].physical_device = devices[i];
+        gpu_vk_adapter_info(&properties, &memory, &instance->adapters[i].info);
+    }
+    instance->adapter_count = count;
+    engine_free(instance->allocator, devices);
+    return ENGINE_RESULT_SUCCESS;
+}
+
+/* Releases whatever was built. The last messages are logged before the queue
+ * goes with the instance. */
+static void release(GpuInstance *instance) {
+    if (instance->adapters) {
+        engine_free(instance->allocator, instance->adapters);
+    }
+    if (instance->messenger != VK_NULL_HANDLE) {
+        instance->destroy_messenger(instance->vk, instance->messenger, NULL);
+    }
+    if (instance->vk != VK_NULL_HANDLE) {
+        vkDestroyInstance(instance->vk, NULL);
+    }
+    gpu_vk_messages_flush(&instance->messages, instance->logger);
+    engine_free(instance->allocator, instance);
+}
 
 EngineResult gpu_instance_create(GpuInstance **out, const EngineAllocator *allocator, const EngineLogger *logger, uint32_t flags) {
     if (!gpu_instance_create_args_ok(out, allocator, flags)) {
         return ENGINE_RESULT_INVALID_ARGUMENT;
     }
-    /* Proves the loader link (ADR-013 Decision 1); creates nothing. */
-    (void)vkGetInstanceProcAddr(NULL, "vkCreateInstance");
-    (void)logger; /* ENGINE_LOG_WARN compiles away at high ENGINE_LOG_COMPILE_MIN_LEVEL */
-    ENGINE_LOG_WARN(logger, "Gpu", "no GPU: the vulkan backend creates no instance yet (#107)");
-    return ENGINE_RESULT_NOT_SUPPORTED;
+    GpuInstance *instance = engine_alloc(allocator, sizeof *instance, ENGINE_ALLOCATOR_DEFAULT_ALIGNMENT);
+    if (!instance) {
+        return ENGINE_RESULT_OUT_OF_MEMORY;
+    }
+    memset(instance, 0, sizeof *instance);
+    instance->allocator = allocator;
+    instance->logger = logger;
+    gpu_vk_messages_init(&instance->messages);
+
+    EngineResult result = create_vk_instance(instance, flags);
+    if (result == ENGINE_RESULT_SUCCESS) {
+        result = take_adapter_snapshot(instance);
+    }
+    if (result != ENGINE_RESULT_SUCCESS) {
+        release(instance);
+        return result;
+    }
+    gpu_vk_messages_flush(&instance->messages, instance->logger);
+    *out = instance;
+    return ENGINE_RESULT_SUCCESS;
+}
+
+void gpu_instance_destroy(GpuInstance *instance) {
+    if (instance) {
+        release(instance);
+    }
+}
+
+bool gpu_instance_is_validation_active(const GpuInstance *instance) {
+    return instance && instance->messenger != VK_NULL_HANDLE;
+}
+
+uint32_t gpu_instance_get_adapter_count(const GpuInstance *instance) {
+    return instance ? instance->adapter_count : 0;
+}
+
+GpuAdapter *gpu_instance_get_adapter(GpuInstance *instance, uint32_t index) {
+    if (!instance) {
+        return NULL;
+    }
+    gpu_vk_messages_flush(&instance->messages, instance->logger);
+    return index < instance->adapter_count ? &instance->adapters[index] : NULL;
+}
+
+EngineResult gpu_adapter_get_info(const GpuAdapter *adapter, GpuAdapterInfo *out) {
+    GPU_RESET(out, (GpuAdapterInfo){0});
+    if (!adapter || !out) {
+        return ENGINE_RESULT_INVALID_ARGUMENT;
+    }
+    *out = adapter->info;
+    return ENGINE_RESULT_SUCCESS;
 }

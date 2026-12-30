@@ -1,37 +1,10 @@
-/* The entry points with no object to work on: no SDK and no OS header. No object
- * but NULL can exist until a backend creates instances, so apart from the two
- * device-creating ones every function follows its NULL rule (GPU-014, GPU-015,
- * GPU-022, GPU-023, GPU-032). engine_gpu_none (ADR-013 Decision 3, GPU-026) is
- * this file and instance.c; engine_gpu_vulkan shares this file while its own are
- * stubs. */
+/* The entry points from gpu_device_create on: no SDK and no OS header. No
+ * device can exist until a backend creates one, so apart from gpu_device_create
+ * every function follows its NULL rule (GPU-014, GPU-015, GPU-032).
+ * engine_gpu_none (ADR-013 Decision 3, GPU-026) is this file and instance.c;
+ * engine_gpu_vulkan shares this file while its own are stubs. */
 
 #include "src/gpu/args.h"
-
-void gpu_instance_destroy(GpuInstance *instance) {
-    (void)instance;
-}
-
-bool gpu_instance_is_validation_active(const GpuInstance *instance) {
-    (void)instance;
-    return false;
-}
-
-uint32_t gpu_instance_get_adapter_count(const GpuInstance *instance) {
-    (void)instance;
-    return 0;
-}
-
-GpuAdapter *gpu_instance_get_adapter(GpuInstance *instance, uint32_t index) {
-    (void)instance;
-    (void)index;
-    return NULL;
-}
-
-EngineResult gpu_adapter_get_info(const GpuAdapter *adapter, GpuAdapterInfo *out) {
-    (void)adapter;
-    GPU_RESET(out, (GpuAdapterInfo){0});
-    return ENGINE_RESULT_INVALID_ARGUMENT;
-}
 
 EngineResult gpu_device_create(GpuDevice **out, GpuAdapter *adapter, const EngineAllocator *allocator) {
     GPU_RESET(out, NULL);
