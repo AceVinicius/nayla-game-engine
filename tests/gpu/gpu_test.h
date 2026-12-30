@@ -19,6 +19,11 @@
 #define GPU_TEST_FAIL 1
 #define GPU_TEST_SKIP 77
 
+/* How many records one expected error or warning leaves: none when its level is
+ * compiled out (LOG-INV-13). */
+#define GPU_TEST_ERROR_RECORDS (ENGINE_LOG_COMPILE_MIN_LEVEL <= ENGINE_LOG_LEVEL_ERROR ? 1u : 0u)
+#define GPU_TEST_WARN_RECORDS  (ENGINE_LOG_COMPILE_MIN_LEVEL <= ENGINE_LOG_LEVEL_WARN ? 1u : 0u)
+
 typedef struct {
     EngineLogSink sink;
     EngineLogger logger;
@@ -88,6 +93,19 @@ static inline int gpu_test_open(GpuInstance **out, GpuTestLog *log) {
     fflush(stdout);
     *out = instance;
     return GPU_TEST_PASS;
+}
+
+/* Whether a device can be made of the adapter. The list has adapters that
+ * creation refuses (GPU-023): NOT_SUPPORTED skips one, and an error logged with
+ * it still fails the verdict. Any other result fails. */
+static inline int gpu_test_probe(GpuAdapter *adapter, bool *out_usable) {
+    GpuDevice *device = NULL;
+    const EngineResult result = gpu_device_create(&device, adapter, engine_default_allocator());
+    gpu_device_destroy(device);
+    *out_usable = result == ENGINE_RESULT_SUCCESS;
+    CHECK(*out_usable || result == ENGINE_RESULT_NOT_SUPPORTED, "gpu_device_create returned %s",
+          engine_result_name(result));
+    return 0;
 }
 
 /* After every object is destroyed: the errors logged over the whole run. */

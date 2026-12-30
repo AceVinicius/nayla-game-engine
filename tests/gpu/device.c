@@ -113,12 +113,12 @@ static int two_devices(GpuAdapter *adapter) {
 }
 
 /* GPU-014: an instance destroyed with a live device logs one ERROR and stays. */
-static int parent_first(GpuInstance *instance, GpuTestLog *log) {
+static int parent_first(GpuInstance *instance, GpuAdapter *adapter, GpuTestLog *log) {
     GpuDevice *device = NULL;
-    CHECK_OK(gpu_device_create(&device, gpu_instance_get_adapter(instance, 0), engine_default_allocator()));
+    CHECK_OK(gpu_device_create(&device, adapter, engine_default_allocator()));
     const uint32_t before = log->errors;
     gpu_instance_destroy(instance);
-    CHECK(log->errors == before + 1, "%u errors, not 1", (unsigned)(log->errors - before));
+    CHECK(log->errors == before + GPU_TEST_ERROR_RECORDS, "%u errors logged", (unsigned)(log->errors - before));
     log->errors = before; /* expected */
     CHECK(gpu_instance_get_adapter_count(instance) > 0, "the instance was released");
     CHECK(queries(device) == 0, "the device after its parent's destroy");
@@ -136,12 +136,22 @@ int main(void) {
     if (status != GPU_TEST_PASS) {
         return status;
     }
+    GpuAdapter *usable = NULL;
     for (uint32_t i = 0; status == 0 && i < gpu_instance_get_adapter_count(instance); i++) {
         GpuAdapter *adapter = gpu_instance_get_adapter(instance, i);
-        status = rejected(adapter) || allocations(adapter) || two_devices(adapter);
+        bool accepted = false;
+        status = rejected(adapter) || gpu_test_probe(adapter, &accepted);
+        if (status == 0 && accepted) {
+            usable = adapter;
+            status = allocations(adapter) || two_devices(adapter);
+        }
+    }
+    if (status == 0 && !usable) {
+        fprintf(stderr, "✗ FAIL: every adapter was refused\n");
+        status = GPU_TEST_FAIL;
     }
     if (status == 0) {
-        status = parent_first(instance, &log);
+        status = parent_first(instance, usable, &log);
     }
     gpu_instance_destroy(instance);
     return gpu_test_verdict(&log, status);
