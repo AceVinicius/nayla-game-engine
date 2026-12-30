@@ -25,7 +25,9 @@ host_backend() {
     printf '%s\n' 'cmake_minimum_required(VERSION 4.3)' 'project(probe C)' 'find_package(Vulkan QUIET)' \
         'if(Vulkan_FOUND)' 'message(STATUS "nayla-gpu-backend=vulkan")' \
         'else()' 'message(STATUS "nayla-gpu-backend=none")' 'endif()' >"$probe/CMakeLists.txt"
-    GPU_BACKEND="$(cmake -S "$probe" -B "$probe/build" 2>/dev/null | sed -n 's/^-- nayla-gpu-backend=//p')"
+    # The answer counts only if CMake also succeeds (pipefail): empty otherwise.
+    GPU_BACKEND="$(cmake -S "$probe" -B "$probe/build" 2>/dev/null | sed -n 's/^-- nayla-gpu-backend=//p')" \
+        || GPU_BACKEND=""
     rm -rf "$probe"
     [ -n "$GPU_BACKEND" ] || { echo "factory: cannot ask CMake whether Vulkan is installed" >&2; return 1; }
 }

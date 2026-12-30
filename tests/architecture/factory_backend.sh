@@ -24,6 +24,7 @@ if [ "$src" = "$FACTORY_ROOT" ]; then
 else
     [ -n "$STUB_BACKEND" ] || { echo "stub cmake: probe failed" >&2; exit 1; }
     echo "-- nayla-gpu-backend=$STUB_BACKEND"
+    exit "${STUB_PROBE_RC:-0}"
 fi
 STUB
 printf '#!/bin/sh\necho "100%% tests passed, 0 tests failed out of 1"\n' >"$WORK/bin/ctest"
@@ -69,6 +70,13 @@ probe_failure_fails() {
     [ "$RC" -ne 0 ] || { fail "exit 0"; return 1; }
     [ ! -e "$WORK/root/cmake-build-debug/CMakeCache.txt" ] || fail "configured anyway"
 }
+# Nor is an answer printed by a CMake that then fails, here with a build directory
+# that matches it.
+probe_status_counts() {
+    run vulkan build debug || return 1
+    STUB_PROBE_RC=1 KEEP=1 run vulkan test all
+    [ "$RC" -ne 0 ] || fail "exit 0"
+}
 # The probe itself, with the real CMake, against a made-up Vulkan installation.
 probe_finds_vulkan() {
     local prefix="$WORK/prefix"
@@ -80,7 +88,7 @@ probe_finds_vulkan() {
 
 status=0
 for t in build_names_backend check_names_backend test_names_backend test_rebuilds_on_change \
-    probe_failure_fails probe_finds_vulkan; do
+    probe_failure_fails probe_status_counts probe_finds_vulkan; do
     if ("$t"); then echo "ok   $t"; else echo "FAILED $t"; status=1; fi
 done
 exit $status
