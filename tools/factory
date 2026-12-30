@@ -16,6 +16,27 @@ REPO="${FACTORY_REPO:-AceVinicius/nayla-game-engine}"
 
 die() { echo "factory: $*" >&2; exit 2; }
 
+# Sets GPU_BACKEND, once: vulkan when CMake finds Vulkan on this host, else
+# none. Asks CMake itself, so the answer is the one the build's find_package gets.
+GPU_BACKEND=""
+host_backend() {
+    [ -z "$GPU_BACKEND" ] || return 0
+    local probe; probe="$(mktemp -d)" || return 1
+    printf '%s\n' 'cmake_minimum_required(VERSION 4.3)' 'project(probe C)' 'find_package(Vulkan QUIET)' \
+        'if(Vulkan_FOUND)' 'message(STATUS "nayla-gpu-backend=vulkan")' \
+        'else()' 'message(STATUS "nayla-gpu-backend=none")' 'endif()' >"$probe/CMakeLists.txt"
+    # The answer counts only if CMake also succeeds (pipefail): empty otherwise.
+    GPU_BACKEND="$(cmake -S "$probe" -B "$probe/build" 2>/dev/null | sed -n 's/^-- nayla-gpu-backend=//p')" \
+        || GPU_BACKEND=""
+    rm -rf "$probe"
+    [ -n "$GPU_BACKEND" ] || { echo "factory: cannot ask CMake whether Vulkan is installed" >&2; return 1; }
+}
+
+# The backend the build directory of $1 was configured with, for the output.
+built_backend() {
+    echo "gpu backend: $(sed -n 's/^NAYLA_GPU_BACKEND:[A-Z]*=//p' "$(build_dir "$1")/CMakeCache.txt" 2>/dev/null)"
+}
+
 build_dir() {
     case "$1" in
         debug) echo "$BUILD_DEBUG" ;;
@@ -41,9 +62,10 @@ configure() {
     [ "$type" = sanitize ] && flags=("-DCMAKE_C_FLAGS=$SANITIZE_FLAGS" "-DCMAKE_OBJC_FLAGS=$SANITIZE_FLAGS")
     # Returns (never exits): a configure-time check firing is a result that
     # `prove` and `check` must report, not a reason to abort.
+    host_backend || return 1
     local log; log="$(mktemp)" || return 1
     cmake -S "$PROJECT_DIR" -B "$dir" ${gen[@]+"${gen[@]}"} ${flags[@]+"${flags[@]}"} \
-        -DCMAKE_BUILD_TYPE="$(cmake_type "$type")" \
+        -DCMAKE_BUILD_TYPE="$(cmake_type "$type")" -DNAYLA_GPU_BACKEND="$GPU_BACKEND" \
         -DCMAKE_COMPILE_WARNING_AS_ERROR=ON >"$log" 2>&1
     local rc=$?
     [ $rc -eq 0 ] || { echo "configure ($type) failed:"; diagnostics "$log" | head -20; }
@@ -114,7 +136,8 @@ run_tests() {
 
 cmd_build() {
     local type="${1:-debug}"
-    build "$type" && echo "build $type: OK" || { echo "build $type: FAILED"; exit 1; }
+    build "$type" && echo "build $type: OK ($(built_backend "$type"))" \
+        || { echo "build $type: FAILED"; exit 1; }
 }
 
 cmd_test() {
@@ -124,7 +147,10 @@ cmd_test() {
         all) regex="" ;;
         *) die "usage: factory test {unit|contract|integration|architecture|all} [debug|release|sanitize]" ;;
     esac
-    [ -d "$(build_dir "$type")" ] || build "$type" || exit 1
+    host_backend || exit 1
+    # Also when the directory was built with the other backend.
+    [ "$(built_backend "$type")" = "gpu backend: $GPU_BACKEND" ] || build "$type" || exit 1
+    built_backend "$type"
     run_tests "$type" "$regex" || exit 1
 }
 
@@ -178,12 +204,13 @@ cmd_check() {
         echo "check: build skipped, only docs, .claude/ and *.md outside the code trees differ from origin/main"
         exit 0
     fi
+    host_backend || exit 1
     local status=0 type skip="" out; out="$(mktemp)"
     for type in debug release sanitize; do
         if build "$type" clean && run_tests "$type" "" "$skip" >"$out"; then
-            echo "$type: OK ($(grep -oE '[0-9]+% tests passed.*' "$out"))"
+            echo "$type: OK ($(grep -oE '[0-9]+% tests passed.*' "$out"), $(built_backend "$type"))"
         else
-            echo "$type: FAILED"; cat "$out"; status=1
+            echo "$type: FAILED ($(built_backend "$type"))"; cat "$out"; status=1
         fi
         skip=host_only
     done

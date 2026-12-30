@@ -19,6 +19,7 @@ done < <(sed -n 's/^ *"file": "\(.*\)",\{0,1\}$/\1/p' "$db" | sort -u)
 [ "${#files[@]}" -gt 0 ] || { echo "clang-tidy.sh: no engine sources in $db" >&2; exit 1; }
 
 echo "analyzing ${#files[@]} files"
+printf '  %s\n' "${files[@]#"$root"/}"
 # shellcheck disable=SC2086 # CLANG_TIDY_ARGS is a word list
 printf '%s\0' "${files[@]}" | xargs -0 -P 4 -n 1 \
   "$tidy" -p "$(dirname "$db")" --quiet ${CLANG_TIDY_ARGS:-}

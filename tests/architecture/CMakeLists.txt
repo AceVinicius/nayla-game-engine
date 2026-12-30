@@ -43,6 +43,19 @@ target_include_directories(test_c17_build PRIVATE ${CMAKE_SOURCE_DIR})
 nayla_target_warnings(test_c17_build PEDANTIC_ERRORS)
 add_test(NAME architecture/c17_build COMMAND test_c17_build)
 
+# The Vulkan library cannot join it (it defines the same functions as none), so
+# its sources are compiled as C17 on their own.
+if(TARGET engine_gpu_vulkan)
+  get_target_property(_dir engine_gpu_vulkan SOURCE_DIR)
+  get_target_property(_srcs engine_gpu_vulkan SOURCES)
+  list(TRANSFORM _srcs PREPEND "${_dir}/")
+  find_package(Vulkan REQUIRED)
+  add_library(test_c17_vulkan OBJECT ${_srcs})
+  set_target_properties(test_c17_vulkan PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
+  target_link_libraries(test_c17_vulkan PRIVATE engine_gpu_api Vulkan::Vulkan)
+  nayla_target_warnings(test_c17_vulkan PEDANTIC_ERRORS)
+endif()
+
 # PR commands of tools/factory against a stub gh; Unix hosts with jq.
 find_program(NAYLA_JQ jq)
 if(UNIX AND NAYLA_JQ)
@@ -54,6 +67,9 @@ if(UNIX AND NAYLA_JQ)
   # `factory cleanup`: which local branches may be deleted.
   add_test(NAME architecture/factory_cleanup
     COMMAND "${NAYLA_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/factory_cleanup.sh")
+  # `factory check|build|test`: which GPU backend is built, and that it says so.
+  add_test(NAME architecture/factory_backend
+    COMMAND "${NAYLA_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/factory_backend.sh")
   # `factory claim|release|ready`, and tools/queue with several sessions.
   add_test(NAME architecture/factory_claim
     COMMAND "${NAYLA_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/factory_claim.sh")
@@ -62,7 +78,8 @@ if(UNIX AND NAYLA_JQ)
   # They test shell scripts against stubs, so `factory check` runs them in one
   # build only.
   set_tests_properties(architecture/factory_pr architecture/merge_gate architecture/factory_cleanup
-    architecture/factory_claim architecture/parallel_queue PROPERTIES LABELS host_only)
+    architecture/factory_backend architecture/factory_claim architecture/parallel_queue
+    PROPERTIES LABELS host_only)
 endif()
 
 # The CI gate script and its wiring in ci.yml; Unix hosts.
