@@ -75,8 +75,12 @@ static int instance_create(void) {
 
     EXPECT_OUT(GpuInstance *, POISON(GpuInstance), NULL,
                gpu_instance_create(&out, &allocator, &logger, GPU_INSTANCE_VALIDATION), ENGINE_RESULT_NOT_SUPPORTED);
-    CHECK(capture.records == 1, "GPU-021: %u records, expected 1", (unsigned)capture.records);
-    CHECK(capture.level == ENGINE_LOG_LEVEL_WARN && capture.gpu_subsystem, "record is not a Gpu warning");
+    /* LOG-INV-13: a build whose compile gate is above WARN has no call site. */
+    const uint32_t expected = ENGINE_LOG_COMPILE_MIN_LEVEL <= ENGINE_LOG_LEVEL_WARN ? 1 : 0;
+    CHECK(capture.records == expected, "GPU-021: %u records, expected %u", (unsigned)capture.records,
+          (unsigned)expected);
+    CHECK(expected == 0 || (capture.level == ENGINE_LOG_LEVEL_WARN && capture.gpu_subsystem),
+          "record is not a Gpu warning");
     EXPECT_OUT(GpuInstance *, POISON(GpuInstance), NULL,
                gpu_instance_create(&out, &allocator, NULL, 0), ENGINE_RESULT_NOT_SUPPORTED);
     CHECK(count.calls == 0, "GPU-026: allocator called %u times", (unsigned)count.calls);
