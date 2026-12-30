@@ -70,10 +70,15 @@ if(UNIX AND NAYLA_JQ)
   # `factory check|build|test`: which GPU backend is built, and that it says so.
   add_test(NAME architecture/factory_backend
     COMMAND "${NAYLA_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/factory_backend.sh")
+  # `factory claim|release|ready`, and tools/queue with several sessions.
+  add_test(NAME architecture/factory_claim
+    COMMAND "${NAYLA_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/factory_claim.sh")
+  add_test(NAME architecture/parallel_queue
+    COMMAND "${NAYLA_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/parallel_queue.sh")
   # They test shell scripts against stubs, so `factory check` runs them in one
   # build only.
   set_tests_properties(architecture/factory_pr architecture/merge_gate architecture/factory_cleanup
-    architecture/factory_backend
+    architecture/factory_backend architecture/factory_claim architecture/parallel_queue
     PROPERTIES LABELS host_only)
 endif()
 
