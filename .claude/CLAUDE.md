@@ -48,9 +48,9 @@ Ask once, with a recommendation, and keep working on what is unblocked. Never as
 ```
 
 - "Investigate", "look into", "evaluate" → `/refine`. "What's next?" → `/roadmap`. "Do issue N" → `/next-task N`.
-- `tools/queue` (run by the owner) runs `/next-task` per issue and merges what passes the gate.
+- `tools/queue [-j N]` (run by the owner) runs `/next-task` per ready issue, up to N at once, and merges what passes the gate, one at a time.
 - A standard task costs two agents: one implementer, who also writes the tests, and one `reviewer`.
-- One task per session, one session at a time, in dependency order.
+- One task per session, in dependency order. Sessions may run in parallel; each claims its issue (`tools/factory claim`) before any work and never touches one another live session holds.
 - Tools gate, models advise: dependency direction, warnings, sanitizers and CodeQL are checked by tests and CI, never by an agent's opinion alone.
 
 ## Orchestrator

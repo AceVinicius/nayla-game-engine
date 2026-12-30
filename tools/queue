@@ -1,38 +1,156 @@
 #!/bin/bash
-# queue: run /next-task for one ready issue after another, each in a fresh
-# headless session. PRs that pass `tools/factory gate` are squash-merged here;
-# for the others the queue waits for the owner's merge.
+# queue: run /next-task for every ready issue, each in a fresh headless session,
+# up to N at once. PRs that pass `tools/factory gate` are squash-merged here, one
+# at a time; the others wait for the owner's merge while other issues go on. A PR
+# that fell behind main is updated and checked again. A restart forgets that the
+# queue updated a PR: without a new second review it then goes to the owner.
 #
-# usage: tools/queue [max-sessions]   (default 20), from a clean checkout of main
+# usage: tools/queue [-j N] [max-sessions]   (default -j 1, 20), from a clean
+# checkout of main. One log per session and per pr-wait in <git dir>/queue-logs.
 # QUEUE_CLAUDE_FLAGS  extra claude flags, split on spaces
 # QUEUE_NO_AUTOMERGE  set to 1 to leave every merge to the owner
-# QUEUE_POLL          seconds between merge checks (default 120)
+# QUEUE_POLL          seconds between GitHub checks (default 120)
 # Exit: 0 nothing left to do or session limit reached, 1 needs the owner, 2 error.
 
 set -uo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+FACTORY="$PROJECT_DIR/tools/factory"
 REPO="${FACTORY_REPO:-AceVinicius/nayla-game-engine}"
 OWNER="${REPO%/*}"
 POLL="${QUEUE_POLL:-120}"
-MAX="${1:-20}"
-SESSIONS=0
+RETRIES=5 # answers in a row that may be unknown before the owner is needed
 
 # Headless claude otherwise stops waiting for subagents after 10 minutes.
 export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0
+# The queue's own claims: it holds a PR's issue while it works on that PR.
+export FACTORY_OWNER_PID=$$
 
 say() { echo "queue: $*"; }
 stop() { say "stopped: $*"; exit 1; }
 die() { say "$*" >&2; exit 2; }
+usage() { die "usage: tools/queue [-j N] [max-sessions]"; }
 
-# Some gh builds add hint lines to their output; factory filters the same ones.
-gh_q() { gh "$@" | { grep -vE '^(hint: |    gh event listen|  - |Add `--timeout`|Events carry|It misses|See `gh event|Event subscriptions)' || true; }; }
+PARALLEL=1 MAX=20
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -j) [ $# -ge 2 ] || usage; PARALLEL="$2"; shift 2 ;;
+        -j*) PARALLEL="${1#-j}"; shift ;;
+        *) MAX="$1"; shift ;;
+    esac
+done
+[[ "$PARALLEL" =~ ^[1-9][0-9]*$ && "$MAX" =~ ^[0-9]+$ && "$POLL" =~ ^[0-9]+$ ]] || usage
 
-# Our first open task PR, or nothing. Fork branches are never ours.
-open_pr() {
-    gh_q pr list --repo "$REPO" --author "$OWNER" --state open --limit 100 \
-        --json number,headRefName,isCrossRepository \
-        -q '[.[] | select((.isCrossRepository | not) and (.headRefName | startswith("task/"))) | .number] | sort | .[0] // empty'
+# Some gh builds add hint lines to stdout and stderr; factory filters the same
+# ones. Everything else gets through, on its own stream; the status is gh's.
+HINTS='^(hint: if you need to wait|    gh event listen|  - (It prints the first event|Add `--timeout`|Events carry no details|It misses changes|See `gh event listen|Event subscriptions are in preview))'
+unhint() { grep -vE "$HINTS" || true; }
+gh_q() { { gh "$@" 2>&1 1>&3 3>&- | unhint >&2; } 3>&1 | unhint; }
+
+# Ticks while jobs run are short; GitHub is asked every POLL seconds.
+TICK=5
+[ "$POLL" -ge "$TICK" ] || TICK="${POLL/#0/0.1}"
+
+SESSIONS=0 RUNNING=0 HALT=0 PROBLEM=0 LIMITED=0
+JOBS=""                  # pids of the background jobs
+KIND=() JPR=() JISSUE=() LOG=() BEFORE=()           # by pid
+PRS=""                   # open task PRs seen in this run
+STATE=() ISSUE=() FIXED=() REVIEW=() CONFLICT=()    # by PR number
+# STATE: "" to be checked, wait (pr-wait runs), auto, owner, fix/conflict/review
+# (needs that session), done, blocked.
+TRIED=() STATES_HELD=()  # by issue; by PR: another session holds its issue
+TRIES=() UNSEEN=()       # by PR: failed gates and merges; unknown reads in a row
+AFTER=()                 # by PR: do not look before this second
+TRAIN=""                 # the auto PR being brought up to date and merged
+
+hold() { [ -z "${ISSUE[$1]}" ] || "$FACTORY" claim "${ISSUE[$1]}" >/dev/null; }
+drop() { [ -z "${ISSUE[$1]}" ] || "$FACTORY" release "${ISSUE[$1]}" >/dev/null; }
+
+# settle <pr> <state>: the queue merges nothing of it any more.
+settle() {
+    STATE[$1]="$2"
+    [ "$TRAIN" != "$1" ] || TRAIN=""
+}
+problem() { PROBLEM=1; settle "$1" blocked; say "PR $1 needs you: $2: https://github.com/$REPO/pull/$1"; }
+# retry <pr> <reason> <times so far>: asked again after POLL seconds, a bounded
+# number of times.
+retry() {
+    if [ "$3" -ge "$RETRIES" ]; then
+        problem "$1" "$2"
+    else
+        say "PR $1: $2; trying again"
+        AFTER[$1]=$((SECONDS + POLL))
+    fi
+}
+for_owner() {
+    settle "$1" owner
+    say "PR $1 is ready: https://github.com/$REPO/pull/$1"
+    say "waiting for your merge (Ctrl-C to quit; rerun to resume)"
+}
+
+# Background jobs, each in its own process group so that it can be killed whole.
+# spawn <kind> <pr or -> <issue or -> <name> <command>...
+spawn() {
+    local kind="$1" pr="$2" issue="$3" log
+    log="$LOGS/$(date +%Y%m%d-%H%M%S)-$$-$4.log"; shift 4
+    set -m
+    ( "$@"; echo $? >"$log.rc" ) >"$log" 2>&1 </dev/null &
+    local pid=$!
+    set +m
+    JOBS="$JOBS $pid" KIND[pid]="$kind" JPR[pid]="$pr" JISSUE[pid]="$issue" LOG[pid]="$log"
+}
+
+session() {
+    # The session must name itself as the owner of its claims, not us.
+    cd "$PROJECT_DIR" || return 2
+    # shellcheck disable=SC2086 # flags are split on purpose
+    env -u CLAUDE_PID -u FACTORY_OWNER_PID claude -p "$1" --model sonnet --permission-mode auto \
+        ${QUEUE_CLAUDE_FLAGS:-}
+}
+
+# busy <pr or -> <issue or ->: a job works on one of them; "-" matches nothing.
+busy() {
+    local pid
+    for pid in $JOBS; do
+        [ "$1" = - ] || [ "${JPR[pid]}" != "$1" ] || return 0
+        [ "$2" = - ] || [ "${JISSUE[pid]}" != "$2" ] || return 0
+    done
+    return 1
+}
+
+# Branches and skills come from main, so bring it up to date before a session.
+sync_main() {
+    local why=""
+    if [ "$(git -C "$PROJECT_DIR" branch --show-current)" != main ]; then
+        why="check out main first"
+    elif [ -n "$(git -C "$PROJECT_DIR" status --porcelain --untracked-files=no)" ]; then
+        why="main has uncommitted changes"
+    # Retried: a running session's fetch can hold a ref lock for a moment.
+    elif ! git -C "$PROJECT_DIR" pull -q --ff-only && ! { sleep 2; git -C "$PROJECT_DIR" pull -q --ff-only; }; then
+        why="cannot fast-forward main"
+    fi
+    [ -z "$why" ] || { say "$why" >&2; return 1; }
+}
+
+# start_session <pr or -> <issue or ->: false if no slot or no session is left.
+start_session() {
+    local pr="$1" issue="$2" prompt name
+    [ "$HALT" = 0 ] && [ "$RUNNING" -lt "$PARALLEL" ] || return 1
+    if [ "$SESSIONS" -ge "$MAX" ]; then
+        [ "$LIMITED" = 1 ] || say "session limit ($MAX) reached"
+        LIMITED=1
+        return 1
+    fi
+    if [ "$pr" = - ]; then
+        prompt="/next-task $issue" name="issue-$issue"
+    else
+        prompt="/next-task pr $pr" name="pr-$pr"
+    fi
+    # No new session on a bad main; those that run finish.
+    sync_main || { HALT=1; return 1; }
+    SESSIONS=$((SESSIONS + 1)) RUNNING=$((RUNNING + 1))
+    spawn session "$pr" "$issue" "$name" session "$prompt"
+    say "session $SESSIONS: $prompt (log: ${LOG[$!]})"
 }
 
 open_issues() {
@@ -40,86 +158,310 @@ open_issues() {
         --json number -q '[.[].number] | sort | map(tostring) | join(" ")'
 }
 
-# Branches and skills come from main, so bring it up to date before a session.
-sync_main() {
-    [ "$(git -C "$PROJECT_DIR" branch --show-current)" = main ] || die "check out main first"
-    [ -z "$(git -C "$PROJECT_DIR" status --porcelain --untracked-files=no)" ] || die "main has uncommitted changes"
-    git -C "$PROJECT_DIR" pull -q --ff-only || die "cannot fast-forward main"
+# Our open task PRs, "<number> <branch>". Fork branches are never ours.
+open_prs() {
+    gh_q pr list --repo "$REPO" --author "$OWNER" --state open --limit 100 \
+        --json number,headRefName,isCrossRepository \
+        -q '[.[] | select((.isCrossRepository | not) and (.headRefName | startswith("task/")))]
+            | sort_by(.number)[] | "\(.number) \(.headRefName)"'
 }
 
-run_session() {
-    [ "$SESSIONS" -lt "$MAX" ] || { say "session limit ($MAX) reached"; exit 0; }
-    SESSIONS=$((SESSIONS + 1))
-    local prompt="/next-task${1:+ pr $1}"
-    say "session $SESSIONS: $prompt"
-    # shellcheck disable=SC2086 # flags are split on purpose
-    (cd "$PROJECT_DIR" && claude -p "$prompt" --model sonnet --permission-mode auto \
-        ${QUEUE_CLAUDE_FLAGS:-}) || die "claude failed"
+pr_view() {
+    gh_q pr view "$1" --repo "$REPO" --json state,mergeStateStatus,headRefOid \
+        -q '"\(.state) \(.mergeStateStatus) \(.headRefOid)"'
 }
 
-ready() { "$PROJECT_DIR/tools/factory" pr-wait "$1"; }
+# A step that failed, and a read of the PR that told nothing: two counts, so that
+# a good read does not restart the first one.
+failed() { TRIES[$1]=$((${TRIES[$1]:-0} + 1)); retry "$1" "$2" "${TRIES[$1]}"; }
+unseen() { UNSEEN[$1]=$((${UNSEEN[$1]:-0} + 1)); retry "$1" "$2" "${UNSEEN[$1]}"; }
 
-# Merges a ready PR if the gate allows it; returns 1 if it is the owner's.
-auto_merge() {
-    [ "${QUEUE_NO_AUTOMERGE:-0}" != 1 ] || return 1
-    local out rc
-    out="$("$PROJECT_DIR/tools/factory" gate "$1")"; rc=$?
-    printf '%s\n' "$out"
+# Sets GATE_RC and GATE_OUT; anything but "auto" or "owner" is unknown.
+gate() {
+    GATE_OUT="$("$FACTORY" gate "$@")"; GATE_RC=$?
+    case "$GATE_RC" in 0|3) return 0 ;; esac
+    printf '%s\n' "$GATE_OUT"
+    failed "$1" "cannot evaluate the gate"
+    return 1
+}
+
+# What follows from pr-wait's exit code.
+evaluate() {
+    local pr="$1" rc="$2"
+    STATE[pr]="" # an unknown gate runs pr-wait again
     case "$rc" in
-        0) ;;
-        3) return 1 ;;
-        *) die "cannot evaluate the gate for PR $1" ;;
+        0)
+            if [ "${QUEUE_NO_AUTOMERGE:-0}" = 1 ]; then for_owner "$pr"; return; fi
+            gate "$pr" || return 0
+            printf '%s\n' "$GATE_OUT"
+            if [ "$GATE_RC" = 0 ]; then
+                TRIES[pr]=0 STATE[pr]=auto REVIEW[pr]=""
+                return
+            fi
+            # Updating the branch voided the second review of a PR that was auto:
+            # a session reviews the new head, if nothing else holds it back.
+            if [ "${REVIEW[pr]:-}" = 1 ]; then
+                gate "$pr" --class || return 0
+                REVIEW[pr]=""
+                [ "$GATE_RC" != 0 ] || { TRIES[pr]=0 STATE[pr]=review; return; }
+            fi
+            TRIES[pr]=0
+            for_owner "$pr" ;;
+        # Failing checks or open threads: next-task resumes exactly these.
+        1|11)
+            if [ "${FIXED[pr]:-}" = 1 ]; then
+                problem "$pr" "still not ready; see the report above"
+            else
+                STATE[pr]=fix
+            fi ;;
+        *) problem "$pr" "pr-wait exit $rc (rules/tooling.md)" ;;
     esac
-    gh pr merge "$1" --repo "$REPO" --squash --match-head-commit "${out##*gate: auto }" ||
-        stop "PR $1 passed the gate but GitHub refused the merge (is the branch behind main?)"
-    say "PR $1 auto-merged: https://github.com/$REPO/pull/$1"
 }
 
-# A failed query is unknown: keep polling.
-wait_merge() {
-    say "PR $1 is ready: https://github.com/$REPO/pull/$1"
-    say "waiting for your merge (Ctrl-C to quit; rerun to resume)"
-    local state
-    while :; do
-        state="$(gh_q pr view "$1" --repo "$REPO" --json state -q .state)" || state=""
-        case "$state" in
-            MERGED) say "PR $1 merged"; return ;;
-            CLOSED) stop "PR $1 was closed without a merge" ;;
-        esac
-        sleep "$POLL"
-    done
-}
-
-case "$MAX" in ''|*[!0-9]*) die "usage: tools/queue [max-sessions]" ;; esac
-
-# Two queues would take over each other's PR.
-LOCK="$(git -C "$PROJECT_DIR" rev-parse --absolute-git-dir)/queue.lock" || die "not a git checkout"
-mkdir "$LOCK" 2>/dev/null || die "another queue is running (if not: rmdir $LOCK)"
-trap 'rmdir "$LOCK"' EXIT
-trap 'exit 130' INT TERM
-
-while :; do
-    sync_main
-    pr="$(open_pr)" || die "cannot list PRs"
-    if [ -n "$pr" ]; then
-        ready "$pr"; rc=$?
-        case "$rc" in
-            0) ;;
-            # Failing checks or open threads: next-task resumes exactly these.
-            1|11)
-                run_session "$pr"
-                ready "$pr" || stop "PR $pr is still not ready; see the report above" ;;
-            *) stop "PR $pr: pr-wait exit $rc needs a look (rules/tooling.md)" ;;
-        esac
-        auto_merge "$pr" || wait_merge "$pr"
-        continue
+# Brings a PR that is behind main up to date; its checks then run again.
+update_branch() {
+    local pr="$1" head="$2" view i
+    if [ "${STATE[pr]}" = auto ]; then
+        # One at a time: a second one would only fall behind again.
+        [ -z "$TRAIN" ] || [ "$TRAIN" = "$pr" ] || return 0
+        TRAIN="$pr" REVIEW[pr]=1
     fi
-    before="$(open_issues)" || die "cannot list issues"
-    [ -n "$before" ] || { say "no open issues: run /roadmap"; exit 0; }
-    run_session
-    pr="$(open_pr)" || die "cannot list PRs"
-    [ -z "$pr" ] || continue
-    # No PR: a goal check or a task split changes the issues. Otherwise stuck.
-    after="$(open_issues)" || die "cannot list issues"
-    [ "$before" != "$after" ] || stop "no PR and no issue change: parked or nothing ready"
+    say "PR $pr is behind main: updating its branch"
+    if ! gh_q pr update-branch "$pr" --repo "$REPO"; then
+        view="$(pr_view "$pr")" || view=""
+        # A conflict is the next scan's to hand to a session.
+        case "$view" in "OPEN DIRTY "*|"MERGED "*|"CLOSED "*) return 0 ;; esac
+        problem "$pr" "GitHub could not update its branch"
+        return 0
+    fi
+    # The update is asynchronous; pr-wait must not judge the old head.
+    for i in $(seq 1 30); do
+        view="$(pr_view "$pr")" || view=""
+        case "$view" in
+            "OPEN DIRTY "*|"MERGED "*|"CLOSED "*) return 0 ;;
+            "OPEN "*) [ "${view##* }" = "$head" ] || { STATE[pr]=""; return 0; } ;;
+        esac
+        sleep "$TICK"
+    done
+    problem "$pr" "the head did not move after the branch update"
+}
+
+merge() {
+    local pr="$1" view
+    # Again, right before merging: the owner may have commented since.
+    gate "$pr" || return 0
+    if [ "$GATE_RC" != 0 ]; then
+        printf '%s\n' "$GATE_OUT"
+        for_owner "$pr"
+        return
+    fi
+    if gh_q pr merge "$pr" --repo "$REPO" --squash --match-head-commit "${GATE_OUT##*gate: auto }"; then
+        settle "$pr" done
+        say "PR $pr auto-merged: https://github.com/$REPO/pull/$pr"
+        return
+    fi
+    view="$(pr_view "$pr")" || view=""
+    case "$view" in
+        "OPEN BEHIND "*|"OPEN DIRTY "*|"MERGED "*) ;; # the next scan handles it
+        # Also an unknown state: GitHub recomputes it after the previous merge.
+        *) failed "$pr" "it passed the gate but GitHub refused the merge" ;;
+    esac
+}
+
+# One step for a tracked PR. A failed query is unknown: the next scan retries.
+step_pr() {
+    local pr="$1" view state mss head
+    case "${STATE[pr]:-}" in done|blocked) return ;; esac
+    [ "$SECONDS" -ge "${AFTER[pr]:-0}" ] || return 0
+    STATES_HELD[pr]=""
+    busy "$pr" "${ISSUE[pr]:--}" && return
+    view="$(pr_view "$pr")" || view=""
+    [ -n "$view" ] || { unseen "$pr" "cannot read it"; return 0; }
+    read -r state mss head <<<"$view"
+    case "$state" in
+        MERGED) settle "$pr" done; say "PR $pr merged"; return ;;
+        CLOSED) problem "$pr" "it was closed without a merge"; return ;;
+        OPEN) ;;
+        *) return ;;
+    esac
+    # Normal for a short while; for long it would hold TRAIN and stop every merge.
+    if [ "${STATE[pr]:-}:$mss" = auto:UNKNOWN ]; then
+        unseen "$pr" "GitHub has not computed its state"
+        return 0
+    fi
+    UNSEEN[pr]=0
+    case "${STATE[pr]:-}:$mss" in
+        owner:BEHIND|owner:DIRTY|auto:*|:*|fix:*|conflict:*|review:*) ;;
+        *) return ;;
+    esac
+    if ! hold "$pr"; then
+        STATES_HELD[pr]=1
+        [ "$TRAIN" != "$pr" ] || TRAIN=""
+        return
+    fi
+    case "${STATE[pr]:-}:$mss" in
+        # GitHub runs no checks on a conflicting PR, so pr-wait would only time out.
+        :DIRTY|auto:DIRTY|owner:DIRTY)
+            if [ "${CONFLICT[pr]:-}" = "$head" ]; then
+                problem "$pr" "it still conflicts with main"
+            else
+                say "PR $pr conflicts with main"
+                CONFLICT[pr]="$head"
+                settle "$pr" conflict
+            fi ;;
+        :*)
+            # The claim stays until pr-wait is judged.
+            STATE[pr]=wait
+            spawn wait "$pr" "${ISSUE[pr]:--}" "wait-$pr" "$FACTORY" pr-wait "$pr"
+            return ;;
+        fix:*|conflict:*|review:*)
+            # The session takes the claim itself.
+            drop "$pr"
+            if start_session "$pr" "${ISSUE[pr]:--}"; then
+                [ "${STATE[pr]}" != fix ] || FIXED[pr]=1
+                STATE[pr]=""
+            elif [ "$LIMITED" = 1 ]; then
+                settle "$pr" done
+            fi
+            return ;;
+        auto:BEHIND|owner:BEHIND) update_branch "$pr" "$head" ;;
+        auto:*) [ -n "$TRAIN" ] && [ "$TRAIN" != "$pr" ] || merge "$pr" ;;
+    esac
+    drop "$pr"
+}
+
+# Collects finished jobs; true if there was one.
+reap() {
+    local pid rc pr issue log left="" found=1 after
+    for pid in $JOBS; do
+        log="${LOG[pid]}"
+        if [ ! -s "$log.rc" ] && kill -0 "$pid" 2>/dev/null; then left="$left $pid"; continue; fi
+        wait "$pid" 2>/dev/null
+        rc=2
+        [ ! -s "$log.rc" ] || rc="$(cat "$log.rc")"
+        rm -f "${log:?}.rc"
+        found=0 pr="${JPR[pid]}" issue="${JISSUE[pid]}"
+        # Out of JOBS before anything below may exit and kill what is in it.
+        JOBS=" $JOBS "; JOBS="${JOBS/ $pid / }"
+        if [ "${KIND[pid]}" = wait ]; then
+            cat "$log"
+            evaluate "$pr" "$rc"
+            drop "$pr"
+            continue
+        fi
+        RUNNING=$((RUNNING - 1))
+        say "session ended (exit $rc), the end of $log:"
+        tail -n 15 "$log" | sed 's/^/    /'
+        if [ "$rc" != 0 ]; then
+            HALT=1
+            say "claude failed: no new session starts"
+        elif [ "$pr" = - ]; then
+            # No PR: a goal check or a task split changes the issues. Otherwise stuck.
+            if ! open_prs | awk '{print $2}' | grep -qE "^task/0*$issue-"; then
+                # An empty list is an answer: the last issue was closed.
+                if ! after="$(open_issues)"; then
+                    PROBLEM=1
+                    say "issue $issue: cannot list issues; its outcome is unknown"
+                elif [ "$after" = "${BEFORE[issue]}" ]; then
+                    PROBLEM=1
+                    say "issue $issue: no PR and no issue change (parked?)"
+                fi
+            fi
+        fi
+    done
+    JOBS="$left"
+    return $found
+}
+
+# Looks at every PR, then fills the free slots with ready issues.
+scan() {
+    local list number branch ready goals n
+    list="$(open_prs)" || return 1
+    while read -r number branch; do
+        [ -n "$number" ] || continue
+        case " $PRS " in *" $number "*) continue ;; esac
+        PRS="$PRS $number" ISSUE[number]="" STATE[number]=""
+        if [[ "$branch" =~ ^task/0*([1-9][0-9]*)- ]]; then
+            ISSUE[number]="${BASH_REMATCH[1]}"
+            TRIED[ISSUE[number]]=1
+        fi
+    done <<<"$list"
+    for number in $PRS; do step_pr "$number"; done
+    [ "$HALT" = 0 ] && [ "$RUNNING" -lt "$PARALLEL" ] || return 0
+    ready="$("$FACTORY" ready)" && goals="$("$FACTORY" ready --goals)" || return 1
+    while read -r n _; do
+        [[ "$n" =~ ^[1-9][0-9]*$ ]] && [ "${TRIED[n]:-}" != 1 ] && ! busy - "$n" || continue
+        [ "$RUNNING" -lt "$PARALLEL" ] || break
+        BEFORE[n]="$(open_issues)" || return 1
+        start_session - "$n" || break
+        TRIED[n]=1
+    done <<<"$ready"$'\n'"$goals"
+}
+
+# True if a tracked PR still needs the queue.
+pending() {
+    local pr
+    for pr in $PRS; do
+        case "${STATE[pr]}" in done|blocked) continue ;; esac
+        [ "${STATES_HELD[pr]:-}" = 1 ] || return 0
+    done
+    return 1
+}
+
+kill_jobs() {
+    local pid i alive
+    for pid in $JOBS; do kill -TERM -- "-$pid" 2>/dev/null; done
+    for i in $(seq 1 50); do
+        alive=0
+        for pid in $JOBS; do ! kill -0 -- "-$pid" 2>/dev/null || alive=1; done
+        [ "$alive" = 1 ] || break
+        sleep 0.2
+    done
+    for pid in $JOBS; do kill -KILL -- "-$pid" 2>/dev/null; done
+    JOBS=""
+}
+
+# One queue: two would take over each other's PRs.
+GIT_DIR_ABS="$(git -C "$PROJECT_DIR" rev-parse --absolute-git-dir)" || die "not a git checkout"
+LOCK="$GIT_DIR_ABS/queue.lock" LOGS="$GIT_DIR_ABS/queue-logs"
+mkdir "$LOCK" 2>/dev/null || die "another queue is running (if not: rmdir $LOCK)"
+trap 'kill_jobs; rmdir "$LOCK"' EXIT
+trap 'exit 130' INT TERM HUP
+mkdir -p "$LOGS" || die "cannot create $LOGS"
+sync_main || exit 2
+
+idle=0 last=""
+while :; do
+    reaped=1
+    reap && reaped=0
+    if [ "$reaped" = 0 ] || [ -z "$last" ] || [ $((SECONDS - last)) -ge "$POLL" ]; then
+        last=$SECONDS
+        if ! scan; then
+            [ -n "$JOBS" ] || pending || die "cannot list PRs or issues"
+            say "GitHub query failed; trying again" >&2
+            idle=0
+        elif [ -n "$JOBS" ] || pending; then
+            idle=0
+        else
+            idle=$((idle + 1))
+        fi
+        # Twice in a row: GitHub closes a merged PR's issue a moment late.
+        [ "$idle" -lt 2 ] || break
+    fi
+    # After a failed session only the ones still running are waited for.
+    [ "$HALT" = 0 ] || [ "$RUNNING" -gt 0 ] || break
+    if [ -n "$JOBS" ]; then sleep "$TICK"
+    elif [ "$idle" -gt 0 ]; then sleep "$TICK"; last=""
+    else sleep "$POLL"; last=""
+    fi
 done
+
+for pr in $PRS; do
+    [ "${STATES_HELD[pr]:-}" != 1 ] || say "PR $pr left alone: another session holds issue ${ISSUE[pr]}"
+done
+[ "$HALT" = 0 ] || die "stopped starting sessions: see the failure above"
+[ "$PROBLEM" = 0 ] || stop "see above"
+[ "$LIMITED" = 0 ] || exit 0
+open="$(open_issues)" || die "cannot list issues"
+[ -n "$open" ] || { say "no open issues: run /roadmap"; exit 0; }
+stop "nothing ready: open issues are blocked, parked or claimed"
