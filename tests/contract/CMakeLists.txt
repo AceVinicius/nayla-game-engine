@@ -19,8 +19,15 @@ target_link_libraries(test_logger_contracts PRIVATE engine_foundation)
 add_test(NAME contract/logger COMMAND test_logger_contracts)
 
 # Contract tests for the renderer. Links engine_renderer only, never
-# engine_core (ALLOC-INV-11).
+# engine_core (ALLOC-INV-11). The GPU backend is always none, never the alias
+# (ADR-013 Decision 3).
 add_executable(test_renderer_contracts test_renderer_contracts.c)
 nayla_target_warnings(test_renderer_contracts)
-target_link_libraries(test_renderer_contracts PRIVATE engine_renderer)
+target_link_libraries(test_renderer_contracts PRIVATE engine_renderer engine_gpu_none)
 add_test(NAME contract/renderer COMMAND test_renderer_contracts)
+
+# GPU-026: the none backend, whichever backend is selected.
+add_executable(test_gpu_none test_gpu_none.c)
+nayla_target_warnings(test_gpu_none)
+target_link_libraries(test_gpu_none PRIVATE engine_gpu_none)
+add_test(NAME contract/gpu_none COMMAND test_gpu_none)

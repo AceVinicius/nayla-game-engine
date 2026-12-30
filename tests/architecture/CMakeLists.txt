@@ -26,7 +26,7 @@ add_test(NAME architecture/core_invariants COMMAND test_core_invariants)
 # C17 build check: recompile every engine library source as C17. The source
 # list is read from the targets, so a new file is covered automatically.
 set(_c17_sources test_c17_build.c)
-foreach(_lib IN ITEMS engine_foundation engine_core engine_renderer)
+foreach(_lib IN ITEMS engine_foundation engine_core engine_renderer engine_gpu_none)
   get_target_property(_dir ${_lib} SOURCE_DIR)
   get_target_property(_srcs ${_lib} SOURCES)
   foreach(_src IN LISTS _srcs)
