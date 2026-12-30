@@ -10,7 +10,7 @@
 
 /* Named by the specification only in vulkan_beta.h. A device that has it must
  * enable it: VUID-VkDeviceCreateInfo-pProperties-04451,
- * https://docs.vulkan.org/refpages/latest/refpages/source/VkDeviceCreateInfo.html */
+ * https://github.com/KhronosGroup/Vulkan-Docs/blob/v1.4.341/chapters/devsandqueues.adoc */
 #define PORTABILITY_SUBSET "VK_KHR_portability_subset"
 
 static void flush_messages(const GpuDevice *device) {
@@ -24,6 +24,7 @@ void gpu_vk_device_set_lost(GpuDevice *device, VkResult reason) {
     device->lost = true;
     ENGINE_LOG_ERROR(device->instance->logger, "Gpu", "the device is lost: %s (%d)", gpu_vk_result_name(reason),
                      (int)reason);
+    (void)reason; /* the log macros compile away at high ENGINE_LOG_COMPILE_MIN_LEVEL */
 }
 
 /* What gpu_vk_select judges. `families` holds GPU_VK_MAX_QUEUE_FAMILIES. */

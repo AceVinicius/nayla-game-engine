@@ -28,7 +28,8 @@ if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
     set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77)
   endfunction()
 
-  # The backend's private hooks: forced device loss and a forced old adapter.
+  # What needs the backend's private objects: forced states, and what a device
+  # is made with.
   find_package(Vulkan REQUIRED)
   add_executable(test_gpu_device_loss vulkan_device_loss.c)
   nayla_target_warnings(test_gpu_device_loss)
