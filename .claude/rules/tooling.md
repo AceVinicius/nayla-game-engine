@@ -17,6 +17,7 @@ Use `tools/factory` for routine operations:
 - `claim|release <n>`: this session's local lock on issue `n`, shared by all worktrees; exit 3: another live session holds it. A dead session's claim can be taken. The owner is `CLAUDE_PID` (in a terminal, set it per command, never `export` it: `FACTORY_OWNER_PID=$$ tools/factory claim 7`).
 - `ready [--goals]`: issues that can start now (dependencies closed, no open PR, unclaimed), best first; `--goals`: goals due for their check. Anything unknown is not ready.
 - `cleanup`: delete local branches that are all on `origin/main` or in the head of a merged PR (not `main`, not checked out); prints each hash, keeps the rest; exit 1 if something could not be checked.
+- `usage [--days N]`: token use and active time per session and subagent of this checkout and its worktrees, from the local transcripts (default 3 days); `!` marks a context over budget. Read-only, prints no prompt text; needs python3.
 - `status`: build directories, generator, branch.
 
 `tools/queue [-j N] [max-sessions]` (the owner runs it): logs in `.git/queue-logs/`. It keeps open PRs up to date with `main`; an updated PR needs a new second review.
