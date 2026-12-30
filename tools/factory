@@ -86,11 +86,18 @@ diagnostics() {
         /warning|error|Error|FAILED|Undefined symbols|undefined reference|referenced from|duplicate symbol|multiple definition|^ld: / { emit() }' "$1"
 }
 
-# Runs ctest; prints failing tests and their output only.
+# Logical CPUs: nproc (Linux, Git Bash), else getconf (macOS).
+cpus() {
+    nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo "${NUMBER_OF_PROCESSORS:-1}"
+}
+
+# Runs ctest, one job per CPU; prints failing tests and their output only.
+# Tests that cannot share a resource declare a RESOURCE_LOCK.
 run_tests() {
-    local type="$1" regex="${2:-}" dir; dir="$(build_dir "$type")"
-    local args=(--test-dir "$dir" --output-on-failure)
+    local type="$1" regex="${2:-}" skip_label="${3:-}" dir; dir="$(build_dir "$type")"
+    local args=(--test-dir "$dir" --output-on-failure --parallel "$(cpus)")
     [ -n "$regex" ] && args+=(-R "$regex")
+    [ -n "$skip_label" ] && args+=(-LE "$skip_label")
     local log; log="$(mktemp)"
     ctest "${args[@]}" >"$log" 2>&1; local rc=$?
     if [ $rc -eq 0 ]; then
@@ -147,7 +154,9 @@ docs_only() {
     done <<<"$files" || return 1
 }
 
-# The pre-PR gate: Debug, Release and Debug with ASan+UBSan; warnings as errors, full ctest.
+# The pre-PR gate: Debug, Release and Debug with ASan+UBSan; warnings as errors.
+# Debug runs the full ctest; the others skip the label `host_only`, tests whose
+# result does not depend on the build.
 # `check --ref <ref>` runs it on a temporary detached worktree of <ref>, so a
 # reviewer can build a branch without touching any checkout.
 cmd_check() {
@@ -169,13 +178,14 @@ cmd_check() {
         echo "check: build skipped, only docs, .claude/ and *.md outside the code trees differ from origin/main"
         exit 0
     fi
-    local status=0 type out; out="$(mktemp)"
+    local status=0 type skip="" out; out="$(mktemp)"
     for type in debug release sanitize; do
-        if build "$type" clean && run_tests "$type" >"$out"; then
+        if build "$type" clean && run_tests "$type" "" "$skip" >"$out"; then
             echo "$type: OK ($(grep -oE '[0-9]+% tests passed.*' "$out"))"
         else
             echo "$type: FAILED"; cat "$out"; status=1
         fi
+        skip=host_only
     done
     rm -f "$out"
     exit $status

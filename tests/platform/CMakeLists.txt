@@ -55,6 +55,14 @@ target_compile_definitions(test_platform_window PRIVATE $<$<C_COMPILER_ID:MSVC>:
 add_test(NAME contract/platform_window COMMAND test_platform_window)
 set_tests_properties(contract/platform_window PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 
+# These open windows in the one desktop session, where they can take each other's
+# focus and events; `ctest --parallel` runs them one at a time.
+set(_windowed unit/platform_smoke contract/platform_window)
+if(NAYLA_PLATFORM_BACKEND STREQUAL "win32")
+  list(APPEND _windowed unit/platform_win32_show unit/platform_win32_session)
+endif()
+set_tests_properties(${_windowed} PROPERTIES RESOURCE_LOCK window_session)
+
 # Connection loss (ADR-012 follow-up 7): each run starts and kills a private
 # display server, Xvfb or headless Weston. Linux only. The test names the skips.
 if(NAYLA_PLATFORM_BACKEND STREQUAL "linux")
