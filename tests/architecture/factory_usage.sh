@@ -15,11 +15,12 @@ unset CLAUDE_CONFIG_DIR
 git init -q -b main "$ROOT" && git -C "$ROOT" commit -q --allow-empty -m init \
     && git -C "$ROOT" worktree add -q -b other "$WORK/wt" || exit 1
 
-python3 -I - "$HOME/.claude/projects" "$ROOT" <<'PY' || exit 1
+WT="$(cd "$WORK/wt" && pwd -P)" || exit 1
+python3 -I - "$HOME/.claude/projects" "$ROOT" "$WT" <<'PY' || exit 1
 import datetime, json, os, re, sys
 
 projects, root = sys.argv[1], sys.argv[2]
-munged = re.sub(r"[^A-Za-z0-9]", "-", root)
+munged, linked = [re.sub(r"[^A-Za-z0-9]", "-", p) for p in (root, sys.argv[3])]
 now = datetime.datetime.now(datetime.timezone.utc)
 
 def at(minutes, base):
@@ -93,6 +94,33 @@ write(munged + "--claude-worktrees-x/ddd.jsonl", [
     user(at(0, d), "SECRETWORD", gitBranch="task/077-name"),
     reply(at(1, d), "d1", read=2000, gitBranch="task/077-name")])
 
+# E: in a linked worktree outside .claude/worktrees.
+e = now - datetime.timedelta(hours=8)
+write(linked + "/www.jsonl", [user(at(0, e), "Do issue 88"), reply(at(1, e), "w1", read=3000)])
+
+# Source and derived sessions start at the same instant: the derived one repeats
+# the history. Its file sorts first, so directory order would give it the history.
+def pair(base, source, derived, mark=(), more=()):
+    def title(n):
+        return {"type": "custom-title", "customTitle": "issue-%d" % n}
+    first = [user(at(0, base), "go"), reply(at(1, base), "p%d" % source, read=1000)]
+    write("%s/z%d.jsonl" % (munged, source), [title(source)] + first + list(more))
+    copied = [dict(row, **dict(mark)) for row in first]
+    write("%s/a%d.jsonl" % (munged, derived), [title(derived)] + copied
+          + [reply(at(2, base), "k%d" % derived, read=2000)])
+
+f = now - datetime.timedelta(hours=10)
+# Named by the copied records; the source goes on after the derived one ends.
+pair(f, 201, 202, mark={"forkedFrom": {"sessionId": "z201", "messageUuid": "u"}},
+     more=[reply(at(5, f), "q201", read=3000)])
+# Named by a derived-from record.
+pair(f, 203, 204, more=[reply(at(5, f), "q203", read=3000)])
+with open(os.path.join(projects, munged, "a204.jsonl"), "a") as out:
+    out.write(json.dumps({"type": "derived-from", "sessions": [
+        None, {"type": "claude_code_session", "id": "z203"}]}) + "\n")
+# Not named at all: the source is the one that ended first.
+pair(f, 205, 206)
+
 # Not this checkout.
 write(munged + "-2/eee.jsonl", [user(at(0, b), "Do issue 999"), reply(at(1, b), "e1", read=1)])
 PY
@@ -121,6 +149,13 @@ check "chat label, copied message counted once" ' chat +3m +total 507$'
 check "branch in a worktree directory" ' chat #77 +1m +total 2k$'
 check "newest first" 'chat \| chat #77 \| /next-task #104 \|' \
     "$(sed -nE 's/^[0-9-]{10} [0-9:]{5} +(.*[^ ]) +[0-9]+m +total.*/\1/p' <<<"$out" | tr '\n' '|' | sed 's/|/ | /g')"
+check "worktree outside .claude/worktrees" ' chat #88 +1m +total 3k$'
+for n in 201 203; do
+    check "source $n keeps the history" " chat #$n +[0-9]+m +total 4k\$"
+    check "derived from $n" " chat #$((n + 1)) +[0-9]+m +total 2k\$"
+done
+check "source without provenance" ' chat #205 +[0-9]+m +total 1k$'
+check "derived without provenance" ' chat #206 +[0-9]+m +total 2k$'
 refuse "old session hidden" '#55'
 refuse "other checkout" '#999'
 refuse "private text" 'SECRETWORD'
@@ -130,6 +165,7 @@ check "--days shows older" ' chat #55 +1m +total 1k$'
 
 out="$(FACTORY_ROOT="$WORK/wt" "$FACTORY" usage 2>&1)" || fail=1
 check "from a worktree" '/next-task #104'
+check "from a worktree, its own sessions" ' chat #88 '
 
 out="$(HOME="$WORK/empty" FACTORY_ROOT="$ROOT" "$FACTORY" usage 2>&1)" || fail=1
 check "no transcripts" 'no sessions'

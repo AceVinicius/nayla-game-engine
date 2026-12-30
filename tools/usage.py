@@ -11,6 +11,7 @@ import json
 import os
 import re
 import statistics
+import subprocess
 
 IDLE = 600  # seconds: a longer silence is not work (the longest tool call)
 # Max context per agent (CLAUDE.md, "Effort & Tokens").
@@ -40,7 +41,7 @@ class Transcript:
 
     def __init__(self, path):
         self.times, self.usage, self.branches, self.prompts, self.title = [], {}, [], [], ""
-        started = False
+        self.parents = set()  # sessions this one says it comes from
         with open(path, encoding="utf-8", errors="replace") as lines:
             for line in lines:
                 try:
@@ -51,10 +52,10 @@ class Transcript:
                     continue
                 if row.get("type") == "custom-title":
                     self.title = str(row.get("customTitle", ""))
+                self.add_parents(row)
                 if row.get("type") not in ("user", "assistant"):
                     continue
                 # Time counts from the first prompt, not from what precedes it.
-                started = True
                 try:
                     stamp = str(row.get("timestamp")).replace("Z", "+00:00")
                     self.times.append(datetime.datetime.fromisoformat(stamp).timestamp())
@@ -68,8 +69,18 @@ class Transcript:
                         self.prompts.append(text)
                 else:
                     self.add_usage(row.get("message"))
-        if not started:
-            self.times = []
+
+    def add_parents(self, row):
+        """A copied record names its source in forkedFrom; a derived-from
+        record lists the sessions behind this one (and may list itself)."""
+        named = [row.get("forkedFrom")]
+        if row.get("type") == "derived-from" and isinstance(row.get("sessions"), list):
+            named += row["sessions"]
+        for item in named:
+            if isinstance(item, dict):
+                parent = item.get("sessionId", item.get("id"))
+                if isinstance(parent, str):
+                    self.parents.add(parent)
 
     def add_usage(self, message):
         """One entry per message id; the last record of a message wins."""
@@ -146,17 +157,28 @@ def label(main, agents):
     return " ".join([command] + numbers[:4] + extra)
 
 
+def worktrees(checkout):
+    """The checkout and every worktree git lists for it, wherever it is."""
+    try:
+        listed = subprocess.run(["git", "-C", checkout, "worktree", "list", "--porcelain"],
+                                capture_output=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return [checkout]
+    lines = listed.decode("utf-8", "replace").splitlines()
+    return [checkout] + [line[len("worktree "):] for line in lines if line.startswith("worktree ")]
+
+
 def find_sessions(projects, checkout):
-    """Session id to (main files, subagent files), over the checkout's own
-    directory and those of its worktrees."""
-    name = re.sub(r"[^A-Za-z0-9]", "-", checkout)
+    """Session id to (main files, subagent files), over the directories of the
+    checkout and its worktrees; the prefix also finds removed ones."""
+    names = [re.sub(r"[^A-Za-z0-9]", "-", path) for path in worktrees(checkout)]
     sessions = {}
     try:
         entries = os.listdir(projects)
     except OSError:
         return sessions
     for entry in entries:
-        if entry != name and not entry.startswith(name + "--claude-worktrees-"):
+        if entry not in names and not entry.startswith(names[0] + "--claude-worktrees-"):
             continue
         base = os.path.join(projects, entry)
         for top, _, files in os.walk(base):
@@ -183,6 +205,7 @@ def load(mains, subs, cutoff):
         main.branches += more.branches
         main.prompts += more.prompts
         main.title = main.title or more.title
+        main.parents |= more.parents
     agents = [(*agent_meta(p), Transcript(p)) for p in sorted(subs)]
     if main is None:
         return None
@@ -190,6 +213,22 @@ def load(mains, subs, cutoff):
     if not times or max(times) < cutoff:
         return None
     return min(times), times, main, agents
+
+
+def oldest_first(sessions):
+    """Ids in the order that owns a shared message: a derived session starts
+    with its source's records, so both may start at the same instant. Then the
+    one with fewer known ancestors is the source; failing that, the one that
+    ended first."""
+    def ancestors(sid):
+        found, todo = {sid}, [sid]
+        while todo:
+            new = sessions[todo.pop()][2].parents & sessions.keys() - found
+            found |= new
+            todo += new
+        return len(found) - 1
+
+    return sorted(sessions, key=lambda s: (sessions[s][0], ancestors(s), max(sessions[s][1]), s))
 
 
 def short(n):
@@ -241,18 +280,18 @@ def main():
     config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
     cutoff = datetime.datetime.now().timestamp() - options.days * 86400
     found = find_sessions(os.path.join(config, "projects"), options.checkout)
-    loaded = []
-    for mains, subs in found.values():
+    loaded = {}
+    for sid, (mains, subs) in found.items():
         try:
             session = load(mains, subs, cutoff)
         except OSError:  # removed or unreadable while we look
             continue
         if session:
-            loaded.append(session)
+            loaded[sid] = session
 
     seen, reports = set(), []
-    for session in sorted(loaded, key=lambda s: s[0]):  # oldest owns a shared message
-        result = report(session, seen)
+    for sid in oldest_first(loaded):
+        result = report(loaded[sid], seen)
         if result:
             reports.append(result)
     if not reports:
