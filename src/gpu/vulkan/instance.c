@@ -14,3 +14,4 @@ EngineResult gpu_instance_create(GpuInstance **out, const EngineAllocator *alloc
     ENGINE_LOG_WARN(logger, "Gpu", "no GPU: the vulkan backend creates no instance yet (#107)");
     return ENGINE_RESULT_NOT_SUPPORTED;
 }
+#include <X11/Xlib.h>
