@@ -36,8 +36,10 @@ merge() { # <pr>: merged, its issue closed, every other open PR now behind main
 case "$1 $2" in
     "issue list")
         case "$*" in
-            *--search*) echo '[]' | jq -r "$q" ;;
-            *) reply '[.issues[] | select(.state == "OPEN")]' ;;
+            *--search*) if [ -e "$FIX/goal-tasks" ]; then echo '[{"number":9}]'; else echo '[]'; fi | jq -r "$q" ;;
+            *)
+                if [ -e "$FIX/issues-outage" ]; then rm "${FIX:?}/issues-outage"; echo "HTTP 502" >&2; exit 1; fi
+                reply '[.issues[] | select(.state == "OPEN")]' ;;
         esac ;;
     "issue view") reply --argjson n "$3" '.issues[] | select(.number == $n)' ;;
     "pr list")
@@ -59,6 +61,19 @@ case "$1 $2" in
             edit --argjson n "$3" '(.prs[] | select(.number == $n)).mergeStateStatus = "CLEAN"'
             exit 0
         fi
+        echo "$3" >>"$FIX/views"
+        seen="$(grep -cx "$3" "$FIX/views")"
+        # view-fails.<pr>: never readable. flaps.<pr>: every other read fails, then
+        # the owner merges. unknown-views.<pr>: how many reads say UNKNOWN.
+        [ ! -e "$FIX/view-fails.$3" ] || exit 1
+        if [ -e "$FIX/flaps.$3" ]; then
+            [ "$seen" -lt 14 ] || { rm "${FIX:?}/flaps.${3:?}"; echo "owner merged $3" >>"$FIX/events"; merge "$3"; }
+            [ $((seen % 2)) = 0 ] || exit 1
+        fi
+        if [ "$seen" -le "$(cat "$FIX/unknown-views.$3" 2>/dev/null || echo 0)" ]; then
+            reply --argjson n "$3" '.prs[] | select(.number == $n) | .mergeStateStatus = "UNKNOWN"'
+            exit 0
+        fi
         reply --argjson n "$3" '.prs[] | select(.number == $n)' ;;
     "pr merge")
         if [ -e "$FIX/refuse" ]; then echo refused >>"$FIX/events"; echo "GraphQL: real error from the merge" >&2; exit 1; fi
@@ -73,6 +88,7 @@ case "$1 $2" in
         if [ -e "$FIX/merged-on-update.$3" ]; then merge "$3"; exit 0; fi
         after=CLEAN
         if [ -e "$FIX/conflict.$3" ]; then after=DIRTY; rm "${FIX:?}/conflict.${3:?}"; fi
+        [ ! -e "$FIX/stuck-unknown.$3" ] || { cp "$FIX/stuck-unknown.$3" "$FIX/unknown-views.$3"; after=CLEAN; }
         edit --argjson n "$3" --arg s "$after" '(.prs[] | select(.number == $n)) |=
             (.mergeStateStatus = $s | if $s == "CLEAN" then .headRefOid += "u" else . end)' ;;
     *) echo "stub gh: unexpected call: $*" >&2; exit 1 ;;
@@ -101,6 +117,12 @@ case "$arg" in
     *) n="$arg" ;;
 esac
 tools/factory claim "$n" || { echo "claim refused"; exit 0; }
+# A goal check without gaps closes the goal.
+if [ -e "$FIX/goal.$arg" ]; then
+    edit --argjson n "$n" '(.issues[] | select(.number == $n)).state = "CLOSED"'
+    [ ! -e "$FIX/then-outage" ] || : >"$FIX/issues-outage"
+    tools/factory release "$n"; exit 0
+fi
 # Two independent sessions must be able to run at the same time.
 if [ -e "$FIX/barrier" ] && [[ "$arg" != pr* ]]; then
     for _ in $(seq 1 100); do
@@ -311,6 +333,55 @@ unknown_owner_merge_during_an_update_is_no_problem() {
     edit '(.prs[0]).mergeStateStatus = "BEHIND"'
     queue
     is 0 && did '^update 101' && did_not '^queue merged'
+}
+unknown_class_gate_keeps_the_pending_review() {
+    world "$1" 1:None
+    open_pr 1; echo 3 >"$FIX/gate-fails.101" # auto, owner (new head), then --class
+    edit '(.prs[0]).mergeStateStatus = "BEHIND"'
+    queue
+    is 0 && count 1 '^start pr 101' && did 'queue merged 101 .*--match-head-commit head1u$'
+}
+unknown_pr_that_cannot_be_read_needs_the_owner() {
+    world "$1" 1:None
+    open_pr 1; : >"$FIX/view-fails.101"
+    queue
+    is 1 && { grep -q 'PR 101 needs you: cannot read it' "$FIX/out" || fail "no message"; }
+}
+unknown_reads_count_only_in_a_row() {
+    world "$1" 1:None
+    open_pr 1; : >"$FIX/owner.101"; : >"$FIX/flaps.101"
+    queue
+    is 0 && did '^owner merged 101'
+}
+unknown_state_for_a_short_while_is_waited_out() {
+    world "$1" 1:None
+    open_pr 1; echo 3 >"$FIX/unknown-views.101"
+    queue
+    is 0 && did '^queue merged 101'
+}
+unknown_state_after_an_update_does_not_stall_merges() {
+    world "$1" 1:None 2:None
+    open_pr 1; open_pr 2; echo 1000 >"$FIX/stuck-unknown.101"
+    edit '.prs[].mergeStateStatus = "BEHIND"'
+    queue
+    is 1 && did '^queue merged 102' && did_not '^queue merged 101' &&
+        { grep -q 'PR 101 needs you' "$FIX/out" || fail "no message"; }
+}
+# goal_world <world>: a goal that is due, and nothing else.
+goal_world() {
+    world "$1" 1:None
+    edit '(.issues[0]).title = "GOAL: g"'
+    : >"$FIX/goal-tasks"; : >"$FIX/goal.1"
+}
+failed_query_after_a_session_is_not_an_empty_list() {
+    goal_world "$1"; : >"$FIX/then-outage"
+    queue
+    is 1 && { grep -q 'issue 1: cannot list issues' "$FIX/out" || fail "no message"; }
+}
+claimed_last_goal_closes_without_a_problem() {
+    goal_world "$1"
+    queue
+    is 0 && did '^start 1' && { grep -q 'no open issues' "$FIX/out" || fail "no final message"; }
 }
 failed_checks_get_one_session() {
     world "$1" 1:None

@@ -59,7 +59,8 @@ STATE=() ISSUE=() FIXED=() REVIEW=() CONFLICT=()    # by PR number
 # STATE: "" to be checked, wait (pr-wait runs), auto, owner, fix/conflict/review
 # (needs that session), done, blocked.
 TRIED=() STATES_HELD=()  # by issue; by PR: another session holds its issue
-TRIES=() AFTER=()        # by PR: unknown answers; do not look before this second
+TRIES=() UNSEEN=()       # by PR: failed gates and merges; unknown reads in a row
+AFTER=()                 # by PR: do not look before this second
 TRAIN=""                 # the auto PR being brought up to date and merged
 
 hold() { [ -z "${ISSUE[$1]}" ] || "$FACTORY" claim "${ISSUE[$1]}" >/dev/null; }
@@ -71,10 +72,10 @@ settle() {
     [ "$TRAIN" != "$1" ] || TRAIN=""
 }
 problem() { PROBLEM=1; settle "$1" blocked; say "PR $1 needs you: $2: https://github.com/$REPO/pull/$1"; }
-# retry <pr> <reason>: asked again after POLL seconds, a bounded number of times.
+# retry <pr> <reason> <times so far>: asked again after POLL seconds, a bounded
+# number of times.
 retry() {
-    TRIES[$1]=$((${TRIES[$1]:-0} + 1))
-    if [ "${TRIES[$1]}" -ge "$RETRIES" ]; then
+    if [ "$3" -ge "$RETRIES" ]; then
         problem "$1" "$2"
     else
         say "PR $1: $2; trying again"
@@ -170,12 +171,17 @@ pr_view() {
         -q '"\(.state) \(.mergeStateStatus) \(.headRefOid)"'
 }
 
+# A step that failed, and a read of the PR that told nothing: two counts, so that
+# a good read does not restart the first one.
+failed() { TRIES[$1]=$((${TRIES[$1]:-0} + 1)); retry "$1" "$2" "${TRIES[$1]}"; }
+unseen() { UNSEEN[$1]=$((${UNSEEN[$1]:-0} + 1)); retry "$1" "$2" "${UNSEEN[$1]}"; }
+
 # Sets GATE_RC and GATE_OUT; anything but "auto" or "owner" is unknown.
 gate() {
     GATE_OUT="$("$FACTORY" gate "$@")"; GATE_RC=$?
     case "$GATE_RC" in 0|3) return 0 ;; esac
     printf '%s\n' "$GATE_OUT"
-    retry "$1" "cannot evaluate the gate"
+    failed "$1" "cannot evaluate the gate"
     return 1
 }
 
@@ -258,7 +264,7 @@ merge() {
     case "$view" in
         "OPEN BEHIND "*|"OPEN DIRTY "*|"MERGED "*) ;; # the next scan handles it
         # Also an unknown state: GitHub recomputes it after the previous merge.
-        *) retry "$pr" "it passed the gate but GitHub refused the merge" ;;
+        *) failed "$pr" "it passed the gate but GitHub refused the merge" ;;
     esac
 }
 
@@ -269,7 +275,8 @@ step_pr() {
     [ "$SECONDS" -ge "${AFTER[pr]:-0}" ] || return 0
     STATES_HELD[pr]=""
     busy "$pr" "${ISSUE[pr]:--}" && return
-    view="$(pr_view "$pr")" || return 0
+    view="$(pr_view "$pr")" || view=""
+    [ -n "$view" ] || { unseen "$pr" "cannot read it"; return 0; }
     read -r state mss head <<<"$view"
     case "$state" in
         MERGED) settle "$pr" done; say "PR $pr merged"; return ;;
@@ -277,6 +284,12 @@ step_pr() {
         OPEN) ;;
         *) return ;;
     esac
+    # Normal for a short while; for long it would hold TRAIN and stop every merge.
+    if [ "${STATE[pr]:-}:$mss" = auto:UNKNOWN ]; then
+        unseen "$pr" "GitHub has not computed its state"
+        return 0
+    fi
+    UNSEEN[pr]=0
     case "${STATE[pr]:-}:$mss" in
         owner:BEHIND|owner:DIRTY|auto:*|:*|fix:*|conflict:*|review:*) ;;
         *) return ;;
@@ -312,7 +325,6 @@ step_pr() {
             fi
             return ;;
         auto:BEHIND|owner:BEHIND) update_branch "$pr" "$head" ;;
-        auto:UNKNOWN) ;; # GitHub is still computing it
         auto:*) [ -n "$TRAIN" ] && [ "$TRAIN" != "$pr" ] || merge "$pr" ;;
     esac
     drop "$pr"
@@ -346,8 +358,11 @@ reap() {
         elif [ "$pr" = - ]; then
             # No PR: a goal check or a task split changes the issues. Otherwise stuck.
             if ! open_prs | awk '{print $2}' | grep -qE "^task/0*$issue-"; then
-                after="$(open_issues)" || after=""
-                if [ -z "$after" ] || [ "$after" = "${BEFORE[issue]}" ]; then
+                # An empty list is an answer: the last issue was closed.
+                if ! after="$(open_issues)"; then
+                    PROBLEM=1
+                    say "issue $issue: cannot list issues; its outcome is unknown"
+                elif [ "$after" = "${BEFORE[issue]}" ]; then
                     PROBLEM=1
                     say "issue $issue: no PR and no issue change (parked?)"
                 fi
