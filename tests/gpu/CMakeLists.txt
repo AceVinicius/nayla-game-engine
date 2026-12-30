@@ -11,8 +11,64 @@ endforeach()
 # ADR-013 Decision 5: a test that needs a GPU is registered only when
 # NAYLA_GPU_BACKEND is a real backend, so a none build has nothing to skip.
 if(NOT NAYLA_GPU_BACKEND STREQUAL "none")
-  add_executable(test_gpu_link link.c)
-  nayla_target_warnings(test_gpu_link)
-  target_link_libraries(test_gpu_link PRIVATE engine_gpu)
-  add_test(NAME contract/gpu_link COMMAND test_gpu_link)
+  add_executable(test_gpu_instance instance.c)
+  nayla_target_warnings(test_gpu_instance)
+  target_link_libraries(test_gpu_instance PRIVATE engine_gpu)
+  add_test(NAME contract/gpu_instance COMMAND test_gpu_instance)
+  set_tests_properties(contract/gpu_instance PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
+  # The test policy itself: each run must end as named, with that output.
+  function(nayla_add_policy_test name binary expect pattern)
+    add_test(NAME ${name} ${ARGN} COMMAND "${CMAKE_COMMAND}" "-DTEST_BINARY=$<TARGET_FILE:${binary}>"
+      "-DEXPECT=${expect}" "-DPATTERN=${pattern}" -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_run.cmake")
+    set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77)
+  endfunction()
+
+  # No driver is a failure, and a skip only when declared. The declaration here
+  # is the test's subject; CI never makes one for its own GPU tests.
+  nayla_add_policy_test(contract/gpu_no_driver test_gpu_instance 1 "FAIL: no adapter was obtained")
+  set_tests_properties(contract/gpu_no_driver PROPERTIES
+    ENVIRONMENT "VK_DRIVER_FILES=${CMAKE_CURRENT_BINARY_DIR}/no-such-driver.json"
+    ENVIRONMENT_MODIFICATION "NAYLA_TEST_NO_GPU=unset:")
+  nayla_add_policy_test(contract/gpu_no_driver_declared test_gpu_instance 77
+    "skip: no adapter was obtained")
+  set_tests_properties(contract/gpu_no_driver_declared PROPERTIES
+    ENVIRONMENT "VK_DRIVER_FILES=${CMAKE_CURRENT_BINARY_DIR}/no-such-driver.json;NAYLA_TEST_NO_GPU=1")
+
+  # No validation layer is a failure in Debug, and only there (GPU-022).
+  nayla_add_policy_test(contract/gpu_no_validation test_gpu_instance
+    "$<IF:$<CONFIG:Debug>,1,0>"
+    "$<IF:$<CONFIG:Debug>,FAIL: validation is not active,validation: not active>")
+  set_tests_properties(contract/gpu_no_validation PROPERTIES
+    ENVIRONMENT "VK_LAYER_PATH=${CMAKE_CURRENT_BINARY_DIR}/no-such-layers")
+
+  # A validation error fails the test and prints the message. Debug only: that
+  # is where the layer is required.
+  # A multi-config generator picks the configuration when the test runs. A
+  # single-config one does not: ctest without -C would leave out a test limited
+  # to CONFIGURATIONS, so there the build type decides.
+  get_property(_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+  if(_multi_config OR CMAKE_BUILD_TYPE STREQUAL "Debug")
+    find_package(Vulkan REQUIRED)
+    add_executable(test_gpu_validation_error vulkan_validation_error.c)
+    nayla_target_warnings(test_gpu_validation_error)
+    target_link_libraries(test_gpu_validation_error PRIVATE engine_gpu Vulkan::Vulkan)
+    set(_only_debug "")
+    if(_multi_config)
+      set(_only_debug CONFIGURATIONS Debug)
+    endif()
+    nayla_add_policy_test(contract/gpu_validation_error test_gpu_validation_error 1
+      "VUID-vkGetPhysicalDeviceImageFormatProperties-usage-requiredbitmask" ${_only_debug})
+  endif()
+
+  # The loader unloads the driver and the layers on vkDestroyInstance, and
+  # LeakSanitizer then reports what they kept, with no module to name. Keeping
+  # them loaded is the loader's own switch:
+  # https://github.com/KhronosGroup/Vulkan-Loader/blob/vulkan-sdk-1.4.341.0/docs/LoaderInterfaceArchitecture.md
+  get_property(_gpu_tests DIRECTORY PROPERTY TESTS)
+  list(FILTER _gpu_tests INCLUDE REGEX "^contract/gpu_")
+  set_property(TEST ${_gpu_tests} APPEND PROPERTY ENVIRONMENT
+    "VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1")
 endif()

@@ -53,6 +53,9 @@ if(TARGET engine_gpu_vulkan)
   add_library(test_c17_vulkan OBJECT ${_srcs})
   set_target_properties(test_c17_vulkan PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON C_EXTENSIONS OFF)
   target_link_libraries(test_c17_vulkan PRIVATE engine_gpu_api Vulkan::Vulkan)
+  # The same sources need the same switches as in the library (MSVC atomics).
+  target_compile_options(test_c17_vulkan PRIVATE
+    "$<TARGET_PROPERTY:engine_gpu_vulkan,INTERFACE_COMPILE_OPTIONS>")
   nayla_target_warnings(test_c17_vulkan PEDANTIC_ERRORS)
 endif()
 

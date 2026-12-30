@@ -8,11 +8,13 @@ if(NOT Vulkan_FOUND)
 endif()
 
 # gpu_none.c: the entry points not implemented here yet.
-add_library(engine_gpu_vulkan STATIC instance.c ../none/gpu_none.c)
+add_library(engine_gpu_vulkan STATIC instance.c convert.c messages.c ../none/gpu_none.c)
 target_link_libraries(engine_gpu_vulkan
   PUBLIC engine_gpu_api engine_foundation
   PRIVATE Vulkan::Vulkan)
 nayla_target_warnings(engine_gpu_vulkan)
+# <stdatomic.h> (messages.h) needs this from MSVC.
+target_compile_options(engine_gpu_vulkan PUBLIC "$<$<COMPILE_LANG_AND_ID:C,MSVC>:/experimental:c11atomics>")
 
 include(${CMAKE_SOURCE_DIR}/cmake/Common.cmake)
 forbid_gpu_backend_includes(engine_gpu_vulkan ${CMAKE_CURRENT_SOURCE_DIR})

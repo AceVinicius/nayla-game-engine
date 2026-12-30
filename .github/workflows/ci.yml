@@ -99,6 +99,8 @@ jobs:
         run: |
           tools/ci/window-conformance.sh build WAYLAND
           ctest --test-dir build --output-on-failure
+          # Its own run, verbose: the log shows the adapter the GPU tests used.
+          ctest --test-dir build -R '^contract/gpu_instance$' -V --no-tests=error
           tools/ci/window-conformance.sh build WAYLAND
           NAYLA_LINUX_WINDOW_SYSTEM=x11 tools/ci/window-conformance.sh build X11
 
@@ -159,6 +161,7 @@ jobs:
         run: |
           tools/ci/window-conformance.sh build X11
           ctest --test-dir build --output-on-failure
+          ctest --test-dir build -R '^contract/gpu_instance$' -V --no-tests=error
           # Back-to-back connections to one display must keep working (#82).
           ctest --test-dir build -R contract/platform_window --repeat until-fail:50 --output-on-failure
 

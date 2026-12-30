@@ -23,3 +23,13 @@ add_executable(test_logger_unit test_logger_unit.c)
 nayla_target_warnings(test_logger_unit)
 target_link_libraries(test_logger_unit PRIVATE engine_foundation)
 add_test(NAME unit/logger COMMAND test_logger_unit)
+
+# The Vulkan backend's conversion of driver data, on made-up records: it needs
+# the loader to link, and no driver.
+if(TARGET engine_gpu_vulkan)
+  find_package(Vulkan REQUIRED)
+  add_executable(test_gpu_vulkan_adapter test_gpu_vulkan_adapter.c)
+  nayla_target_warnings(test_gpu_vulkan_adapter)
+  target_link_libraries(test_gpu_vulkan_adapter PRIVATE engine_gpu_vulkan Vulkan::Vulkan)
+  add_test(NAME unit/gpu_vulkan_adapter COMMAND test_gpu_vulkan_adapter)
+endif()
