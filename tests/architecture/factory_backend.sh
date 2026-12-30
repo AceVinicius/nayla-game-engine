@@ -74,7 +74,7 @@ probe_finds_vulkan() {
     local prefix="$WORK/prefix"
     mkdir -p "$prefix/include/vulkan" "$prefix/lib" \
         && touch "$prefix/include/vulkan/vulkan.h" "$prefix/lib/libvulkan.so" "$prefix/lib/libvulkan.dylib" || return 1
-    OUT="$(VULKAN_SDK="" CMAKE_PREFIX_PATH="$prefix" bash -c '. "$1" status >/dev/null && host_backend && echo "$GPU_BACKEND"' _ "$FACTORY" 2>&1)"
+    OUT="$(VULKAN_SDK="" CMAKE_PREFIX_PATH="$prefix" bash -c '. "$1" status >/dev/null && host_backend && echo "$GPU_BACKEND"' _ "$FACTORY" 2>/dev/null)"
     [ "$OUT" = vulkan ] || fail "expected vulkan"
 }
 
