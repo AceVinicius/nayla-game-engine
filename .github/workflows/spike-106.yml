@@ -1,0 +1,42 @@
+# THROWAWAY (issue #106): builds and runs spike/106. Never merged.
+name: spike-106
+
+on:
+  pull_request:
+
+concurrency:
+  group: spike-106-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  spike:
+    name: spike 106
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libx11-dev libwayland-dev libwayland-bin wayland-protocols xvfb x11-utils weston libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers
+
+      - name: Build
+        run: spike/106/run.sh build
+
+      # Acceptance: the program can fail. Runs before any display server starts.
+      - name: Fails without a compositor
+        run: spike/106/run.sh nodisplay
+
+      - name: Start Xvfb
+        run: tools/ci/start-display.sh
+
+      - name: Start Weston
+        run: tools/ci/start-weston.sh
+
+      - name: Run
+        run: spike/106/run.sh plain
+
+      - name: Run under ASan and LSan
+        if: success() || failure()
+        run: spike/106/run.sh asan
