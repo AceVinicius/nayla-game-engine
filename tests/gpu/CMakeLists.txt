@@ -11,11 +11,13 @@ endforeach()
 # ADR-013 Decision 5: a test that needs a GPU is registered only when
 # NAYLA_GPU_BACKEND is a real backend, so a none build has nothing to skip.
 if(NOT NAYLA_GPU_BACKEND STREQUAL "none")
-  add_executable(test_gpu_instance instance.c)
-  nayla_target_warnings(test_gpu_instance)
-  target_link_libraries(test_gpu_instance PRIVATE engine_gpu)
-  add_test(NAME contract/gpu_instance COMMAND test_gpu_instance)
-  set_tests_properties(contract/gpu_instance PROPERTIES SKIP_RETURN_CODE 77)
+  foreach(_name IN ITEMS instance device)
+    add_executable(test_gpu_${_name} ${_name}.c)
+    nayla_target_warnings(test_gpu_${_name})
+    target_link_libraries(test_gpu_${_name} PRIVATE engine_gpu)
+    add_test(NAME contract/gpu_${_name} COMMAND test_gpu_${_name})
+    set_tests_properties(contract/gpu_${_name} PROPERTIES SKIP_RETURN_CODE 77)
+  endforeach()
 endif()
 
 if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
@@ -25,6 +27,14 @@ if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
       "-DEXPECT=${expect}" "-DPATTERN=${pattern}" -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_run.cmake")
     set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77)
   endfunction()
+
+  # The backend's private hooks: forced device loss and a forced old adapter.
+  find_package(Vulkan REQUIRED)
+  add_executable(test_gpu_device_loss vulkan_device_loss.c)
+  nayla_target_warnings(test_gpu_device_loss)
+  target_link_libraries(test_gpu_device_loss PRIVATE engine_gpu Vulkan::Vulkan)
+  add_test(NAME contract/gpu_device_loss COMMAND test_gpu_device_loss)
+  set_tests_properties(contract/gpu_device_loss PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 
   # No driver is a failure, and a skip only when declared. The declaration here
   # is the test's subject; CI never makes one for its own GPU tests.
@@ -51,7 +61,6 @@ if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
   # to CONFIGURATIONS, so there the build type decides.
   get_property(_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
   if(_multi_config OR CMAKE_BUILD_TYPE STREQUAL "Debug")
-    find_package(Vulkan REQUIRED)
     add_executable(test_gpu_validation_error vulkan_validation_error.c)
     nayla_target_warnings(test_gpu_validation_error)
     target_link_libraries(test_gpu_validation_error PRIVATE engine_gpu Vulkan::Vulkan)
