@@ -21,7 +21,7 @@ endif()
 if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
   # The test policy itself: each run must end as named, with that output.
   function(nayla_add_policy_test name binary expect pattern)
-    add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" "-DTEST_BINARY=$<TARGET_FILE:${binary}>"
+    add_test(NAME ${name} ${ARGN} COMMAND "${CMAKE_COMMAND}" "-DTEST_BINARY=$<TARGET_FILE:${binary}>"
       "-DEXPECT=${expect}" "-DPATTERN=${pattern}" -P "${CMAKE_CURRENT_SOURCE_DIR}/expect_run.cmake")
     set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77)
   endfunction()
@@ -46,13 +46,21 @@ if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
 
   # A validation error fails the test and prints the message. Debug only: that
   # is where the layer is required.
-  if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+  # A multi-config generator picks the configuration when the test runs. A
+  # single-config one does not: ctest without -C would leave out a test limited
+  # to CONFIGURATIONS, so there the build type decides.
+  get_property(_multi_config GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
+  if(_multi_config OR CMAKE_BUILD_TYPE STREQUAL "Debug")
     find_package(Vulkan REQUIRED)
     add_executable(test_gpu_validation_error vulkan_validation_error.c)
     nayla_target_warnings(test_gpu_validation_error)
     target_link_libraries(test_gpu_validation_error PRIVATE engine_gpu Vulkan::Vulkan)
+    set(_only_debug "")
+    if(_multi_config)
+      set(_only_debug CONFIGURATIONS Debug)
+    endif()
     nayla_add_policy_test(contract/gpu_validation_error test_gpu_validation_error 1
-      "VUID-vkGetPhysicalDeviceImageFormatProperties-usage-requiredbitmask")
+      "VUID-vkGetPhysicalDeviceImageFormatProperties-usage-requiredbitmask" ${_only_debug})
   endif()
 
   # The loader unloads the driver and the layers on vkDestroyInstance, and

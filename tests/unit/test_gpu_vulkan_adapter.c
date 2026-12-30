@@ -208,7 +208,7 @@ static int create_results(void) {
 typedef struct {
     uint32_t errors, warnings;
     size_t last_length;
-    char first[64];
+    char first[64], last_error[64], last_warning[64];
 } Capture;
 
 static void capture_write(const EngineLogSink *sink, const EngineLogRecord *record) {
@@ -216,6 +216,8 @@ static void capture_write(const EngineLogSink *sink, const EngineLogRecord *reco
     if (capture->errors + capture->warnings == 0) {
         snprintf(capture->first, sizeof capture->first, "%s", record->message);
     }
+    char *last = record->level == ENGINE_LOG_LEVEL_ERROR ? capture->last_error : capture->last_warning;
+    snprintf(last, sizeof capture->last_error, "%s", record->message);
     capture->errors += record->level == ENGINE_LOG_LEVEL_ERROR;
     capture->warnings += record->level == ENGINE_LOG_LEVEL_WARN;
     capture->last_length = record->message_length;
@@ -229,37 +231,47 @@ static int messages(void) {
     CHECK_OK(engine_log_init(&logger, ENGINE_LOG_LEVEL_TRACE));
     CHECK_OK(engine_log_add_sink(&logger, &sink));
     gpu_vk_messages_init(&queue);
+    /* LOG-INV-13: a level below the compile gate has no call site. */
+    const uint32_t error = ENGINE_LOG_COMPILE_MIN_LEVEL <= ENGINE_LOG_LEVEL_ERROR ? 1 : 0;
+    const uint32_t warn = ENGINE_LOG_COMPILE_MIN_LEVEL <= ENGINE_LOG_LEVEL_WARN ? 1 : 0;
 
     /* Queued, not logged; "%" is text, not a format; a NULL is survived. */
     gpu_vk_messages_push(&queue, ENGINE_LOG_LEVEL_ERROR, "100% %s %n");
     gpu_vk_messages_push(&queue, ENGINE_LOG_LEVEL_WARN, NULL);
     CHECK(capture.errors == 0 && capture.warnings == 0, "logged before the flush");
     gpu_vk_messages_flush(&queue, &logger);
-    CHECK(capture.errors == 1 && capture.warnings == 1, "%u errors, %u warnings", (unsigned)capture.errors,
+    CHECK(capture.errors == error && capture.warnings == warn, "%u errors, %u warnings", (unsigned)capture.errors,
           (unsigned)capture.warnings);
-    CHECK(strcmp(capture.first, "100% %s %n") == 0, "oldest first and verbatim: %s", capture.first);
+    CHECK(!error || strcmp(capture.first, "100% %s %n") == 0, "oldest first and verbatim: %s", capture.first);
     gpu_vk_messages_flush(&queue, &logger);
-    CHECK(capture.errors == 1 && capture.warnings == 1, "a message was logged twice");
+    CHECK(capture.errors == error && capture.warnings == warn, "a message was logged twice");
 
     /* A long message is cut to fit. */
     static char huge[4 * GPU_VK_MESSAGE_SIZE];
     memset(huge, 'm', sizeof huge - 1);
     gpu_vk_messages_push(&queue, ENGINE_LOG_LEVEL_ERROR, huge);
     gpu_vk_messages_flush(&queue, &logger);
-    CHECK(capture.last_length > 0 && capture.last_length < GPU_VK_MESSAGE_SIZE, "length %u",
+    CHECK(!error || (capture.last_length > 0 && capture.last_length < GPU_VK_MESSAGE_SIZE), "length %u",
           (unsigned)capture.last_length);
 
     /* A full queue loses messages but says so: one record for the errors and
-     * one for the warnings, at their levels. */
+     * one for the warnings, at their levels, each with the number lost. */
     capture = (Capture){0};
     for (uint32_t i = 0; i < GPU_VK_MESSAGE_CAPACITY; i++) {
         gpu_vk_messages_push(&queue, ENGINE_LOG_LEVEL_WARN, "queued");
     }
-    gpu_vk_messages_push(&queue, ENGINE_LOG_LEVEL_ERROR, "lost");
-    gpu_vk_messages_push(&queue, ENGINE_LOG_LEVEL_WARN, "lost");
+    for (uint32_t i = 0; i < 3; i++) {
+        gpu_vk_messages_push(&queue, ENGINE_LOG_LEVEL_ERROR, "lost");
+    }
+    for (uint32_t i = 0; i < 2; i++) {
+        gpu_vk_messages_push(&queue, ENGINE_LOG_LEVEL_WARN, "lost");
+    }
     gpu_vk_messages_flush(&queue, &logger);
-    CHECK(capture.errors == 1 && capture.warnings == GPU_VK_MESSAGE_CAPACITY + 1, "%u errors, %u warnings",
-          (unsigned)capture.errors, (unsigned)capture.warnings);
+    CHECK(capture.errors == error && capture.warnings == (GPU_VK_MESSAGE_CAPACITY + 1) * warn,
+          "%u errors, %u warnings", (unsigned)capture.errors, (unsigned)capture.warnings);
+    CHECK(!error || strncmp(capture.last_error, "3 driver errors ", 16) == 0, "errors lost: %s", capture.last_error);
+    CHECK(!warn || strncmp(capture.last_warning, "2 driver warnings ", 18) == 0, "warnings lost: %s",
+          capture.last_warning);
     gpu_vk_messages_flush(&queue, NULL); /* a NULL logger discards */
     engine_log_shutdown(&logger);
     return 0;
