@@ -92,10 +92,14 @@ if(UNIX AND NAYLA_JQ)
     COMMAND "${NAYLA_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/factory_claim.sh")
   add_test(NAME architecture/parallel_queue
     COMMAND "${NAYLA_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/parallel_queue.sh")
+  # `factory issues|propose` and tools/audit: what a scheduled agent may do.
+  add_test(NAME architecture/audit
+    COMMAND "${NAYLA_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/audit.sh")
   # They test shell scripts against stubs, so `factory check` runs them in one
   # build only.
   set_tests_properties(architecture/factory_pr architecture/merge_gate architecture/factory_cleanup
     architecture/factory_backend architecture/factory_claim architecture/parallel_queue
+    architecture/audit
     PROPERTIES LABELS host_only)
 endif()
 

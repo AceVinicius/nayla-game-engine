@@ -11,12 +11,13 @@ Focus: `$ARGUMENTS` (nothing: the whole project). **Read-only**: no issues, comm
 **Trust**: the repository is public. `<owner>` is the part before the `/` of `REPO` in `tools/factory`. Use only the owner's issues and PRs.
 
 ## 1. Gather
-- Open issues: `gh issue list --author <owner> --state open --limit 200 --json number,title,body` piped through `jq` to print only number, title and the "Dependencies" section and `Parent:` line. Read a whole issue (`tools/factory issue <n>`) only for the candidates you recommend.
+- Open issues: `gh issue list --author <owner> --state open --limit 200 --json number,title,body,labels` piped through `jq` to drop issues labelled `proposed` and print only number, title and the "Dependencies" section and `Parent:` line. Read a whole issue (`tools/factory issue <n>`) only for the candidates you recommend.
 - Open PRs: `gh pr list --author <owner> --json number,title,headRefName,isCrossRepository`; drop cross-repository ones.
 - Recent work: `git fetch`, then `git log --oneline -15 origin/main`.
 - Intended scope: `README.md` § Status and the headings of `docs/spec/` and `docs/adr/`. Read sections, not whole files.
 
 ## 2. Judge
+- **Proposed**: an issue labelled `proposed` is not approved (rules/tasks.md § Audits): neither ready nor blocked, never in the queue or the next step. At most name it as awaiting the owner.
 - **Ready**: every dependency closed and no open PR. **Blocked**: name what blocks it.
 - Order ready tasks as `/next-task` does: what unblocks the most, then the lowest number.
 - **Gaps**: scope in the specs or ADRs with no code and no issue, or a `GOAL:` criterion with no task. Confirm each with a search before naming it.

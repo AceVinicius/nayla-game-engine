@@ -62,6 +62,7 @@ STATE=() ISSUE=() FIXED=() REVIEW=() CONFLICT=()    # by PR number
 TRIED=() STATES_HELD=()  # by issue; by PR: another session holds its issue
 TRIES=() UNSEEN=()       # by PR: failed gates and merges; unknown reads in a row
 AFTER=()                 # by PR: do not look before this second
+UNLABELLED=()            # by PR: reads of its issue's labels in a row that told nothing
 TRAIN=""                 # the auto PR being brought up to date and merged
 
 hold() { [ -z "${ISSUE[$1]}" ] || "$FACTORY" claim "${ISSUE[$1]}" >/dev/null; }
@@ -157,7 +158,8 @@ start_session() {
 
 open_issues() {
     gh_q issue list --repo "$REPO" --author "$OWNER" --state open --limit 500 \
-        --json number -q '[.[].number] | sort | map(tostring) | join(" ")'
+        --json number,labels -q '[.[] | select(any(.labels[]?; .name == "proposed") | not) | .number]
+            | sort | map(tostring) | join(" ")'
 }
 
 # Our open task PRs, "<number> <branch>". Fork branches are never ours.
@@ -270,6 +272,27 @@ merge() {
     esac
 }
 
+# True if a session may work on the PR: the owner approved its issue
+# (rules/tasks.md § Audits). An unapproved PR is parked, which is no failure.
+# Unknown labels are asked again later, and after that need the owner.
+approved() {
+    local pr="$1" issue="${ISSUE[$1]}" labels
+    [ -n "$issue" ] || return 0
+    labels="$(gh_q issue view "$issue" --repo "$REPO" --json labels -q '"ok," + ([.labels[]?.name] | join(",")) + ","')" \
+        || labels=""
+    case "$labels" in
+        ok*)
+            UNLABELLED[pr]=0
+            [[ "$labels" == *,proposed,* ]] || return 0
+            say "PR $pr parked: issue $issue is labelled proposed (not approved)"
+            settle "$pr" "done" ;;
+        *)
+            UNLABELLED[pr]=$((${UNLABELLED[pr]:-0} + 1))
+            retry "$pr" "cannot read the labels of issue $issue" "${UNLABELLED[pr]}" ;;
+    esac
+    return 1
+}
+
 # One step for a tracked PR. A failed query is unknown: the next scan retries.
 step_pr() {
     local pr="$1" view state mss head
@@ -319,6 +342,7 @@ step_pr() {
         fix:*|conflict:*|review:*)
             # The session takes the claim itself.
             drop "$pr"
+            approved "$pr" || return 0
             if start_session "$pr" "${ISSUE[pr]:--}"; then
                 [ "${STATE[pr]}" != fix ] || FIXED[pr]=1
                 STATE[pr]=""
