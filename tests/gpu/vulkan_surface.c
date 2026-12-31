@@ -16,7 +16,8 @@
 #include "tests/gpu/gpu_test.h"
 #include "tests/gpu/tracker.h"
 
-#define MS_NS 1000000u
+/* 64 bits: PACING_LIMIT_NS does not fit in 32. */
+#define MS_NS UINT64_C(1000000)
 /* The bound asked of a wait that nothing ends, and what it may take at most. */
 #define PACING_BOUND_NS (200u * MS_NS)
 #define PACING_LIMIT_NS (5000u * MS_NS)
@@ -116,6 +117,34 @@ static int presentation(GpuAdapter *adapter, const GpuSurface *surface, const Tr
     return 0;
 }
 
+static int usable_adapter(GpuInstance *instance, GpuAdapter **out) {
+    GpuAdapter *adapter = NULL;
+    for (uint32_t i = 0; !adapter && i < gpu_instance_get_adapter_count(instance); i++) {
+        bool usable = false;
+        CHECK(gpu_test_probe(gpu_instance_get_adapter(instance, i), &usable) == 0, "probe");
+        adapter = usable ? gpu_instance_get_adapter(instance, i) : NULL;
+    }
+    CHECK(adapter != NULL, "no adapter makes a device");
+    *out = adapter;
+    return 0;
+}
+
+/* GPU-015: a device and a surface of different instances. */
+static int other_instance(const GpuSurface *surface, GpuTestLog *log) {
+    GpuInstance *instance = NULL;
+    CHECK(gpu_test_open(&instance, log) == GPU_TEST_PASS, "a second instance");
+    GpuAdapter *adapter = NULL;
+    CHECK(usable_adapter(instance, &adapter) == 0, "usable_adapter");
+    GpuDevice *device = NULL;
+    CHECK_OK(gpu_device_create(&device, adapter, engine_default_allocator()));
+    bool can = true;
+    EXPECT(gpu_device_can_present(device, surface, &can), ENGINE_RESULT_INVALID_ARGUMENT);
+    CHECK(!can, "out not reset for a surface of another instance");
+    gpu_device_destroy(device);
+    gpu_instance_destroy(instance);
+    return 0;
+}
+
 static void synced(void *data, struct wl_callback *callback, uint32_t serial) {
     (void)serial;
     *(bool *)data = true;
@@ -200,13 +229,9 @@ static int run(Platform *platform, const PlatformWindow *window, const PlatformW
     CHECK(refused_again(*instance, window) == 0, "refused_again");
 
     GpuAdapter *adapter = NULL;
-    for (uint32_t i = 0; !adapter && i < gpu_instance_get_adapter_count(*instance); i++) {
-        bool usable = false;
-        CHECK(gpu_test_probe(gpu_instance_get_adapter(*instance, i), &usable) == 0, "probe");
-        adapter = usable ? gpu_instance_get_adapter(*instance, i) : NULL;
-    }
-    CHECK(adapter != NULL, "no adapter makes a device");
+    CHECK(usable_adapter(*instance, &adapter) == 0, "usable_adapter");
     CHECK(presentation(adapter, surface, &tracker, log) == 0, "presentation");
+    CHECK(other_instance(surface, log) == 0, "other_instance");
 
     if (surface->type == GPU_VK_SURFACE_WAYLAND) {
         CHECK(pacing_waits(platform, surface) == 0, "pacing_waits");

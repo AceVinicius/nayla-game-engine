@@ -15,7 +15,7 @@
 #define MAX_FORMATS 256
 #define MAX_PRESENT_MODES 32
 
-/* GPU-070: every field the PLATFORM-070 table fills for the type is set. Another
+/* GPU-070: every field the PLATFORM-071 table fills for the type is set. Another
  * type passes: it is refused as unsupported instead. An XID is 32 bits wide, so a
  * larger one is no X11 window. */
 static bool record_is_complete(const PlatformNativeWindow *native) {

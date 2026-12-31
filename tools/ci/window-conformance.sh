@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs contract/platform_window, or another test that prints its window's native
-# type, printing its output, and fails unless its windows had the expected native type: a run that fell back to, or was not
-# forced onto, another window system must not pass.
+# type, printing its output, and fails unless its windows had the expected native
+# type: a run that fell back to, or was not forced onto, another window system
+# must not pass.
 # usage: window-conformance.sh <build-dir> <native type, e.g. WAYLAND or X11> [test regex]
 set -uo pipefail
 

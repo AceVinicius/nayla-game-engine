@@ -1,6 +1,6 @@
 # GPU API — Contract Specification, Parts 1 and 2
 
-**Status:** Accepted (part 1 2026-12-28, part 2 2026-12-30). Part 1: the header (#103) and the `none` backend (#104) are implemented; in the Vulkan backend, instance and adapters (#107), the device, queue, capabilities and device loss (#108), buffers and textures (#109), and recording, submission and waits (#110), and X11 and Wayland surfaces (#62) are implemented; Win32 and Cocoa surfaces and swapchains (#111) are not. Part 2 (§18–§21): the declarations, the `none` backend and the Vulkan backend are implemented (#113).
+**Status:** Accepted (part 1 2026-12-28, part 2 2026-12-30). Part 1: the header (#103) and the `none` backend (#104) are implemented; in the Vulkan backend, instance and adapters (#107), the device, queue, capabilities and device loss (#108), buffers and textures (#109), recording, submission and waits (#110), and X11 and Wayland surfaces (#62) are implemented; Win32 and Cocoa surfaces and swapchains (#111) are not. Part 2 (§18–§21): the declarations, the `none` backend and the Vulkan backend are implemented (#113).
 **Date:** 2026-12-30
 **Author:** `gpu-architect`
 **Scope:** instance, adapter, device, one graphics queue, capabilities, buffer, render-target texture, commands (transition, clear, copy to buffer), submission, surface and swapchain (part 1); shader, vertex layout, graphics pipeline, vertex buffer, draw (part 2). Binding on `src/gpu/api.h` and every GPU backend.
@@ -433,7 +433,7 @@ One row per concept, with the upstream page for each API. Where no upstream stat
 2. **One graphics queue family.** A Vulkan device whose graphics family cannot present to a surface answers `false`, even if another family could. Reopen when such a machine matters.
 3. **Behaviour without an upstream statement.** For Metal's rounding of clear values and shader outputs (GPU-052, GPU-112), for the points of GPU-103 and GPU-112 that say so, and for the cells of §13 that say so, none was found. The backend proves each with the shared test before it is accepted.
 4. **Destroying a Vulkan swapchain** needs its last presents to have finished, and a completed submission [does not prove that](https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html). #111 chooses the mechanism. It also decides what `gpu_swapchain_destroy` does when the drain of §13 runs out of memory: it must not hang, and must not destroy an object that is still in use. The contract does not change.
-5. **Wayland pacing is not yet tried.** The spike (#106) checks that the callback fires as GPU-088 expects. A contradiction comes back here.
+5. **Wayland pacing is only partly tried.** `contract/gpu_surface` (#62) checks that the frame callback fires as GPU-088 expects; presentation and a hidden window are #111's. A contradiction comes back here.
 6. **Not offered:** a query for device loss (each result already says it), copying a swapchain image, tearing or low-latency presentation, HDR and sRGB formats, a load operation that keeps contents, several swapchains in one present, setting the viewport or scissor, culling, primitives other than triangle lists, instancing, index buffers, a first vertex, several vertex buffers. Each is added when a caller needs it.
 
 ## 17. Migration
