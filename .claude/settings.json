@@ -4,7 +4,12 @@
   },
   "permissions": {
     "allow": [
-      "Bash(cmake --build:*)", "Bash(ctest:*)", "Bash(tools/factory:*)", "Bash(find:*)", "Bash(grep:*)",
+      "Bash(tools/factory check:*)", "Bash(tools/factory build:*)", "Bash(tools/factory test:*)",
+      "Bash(tools/factory toc:*)", "Bash(tools/factory rule:*)", "Bash(tools/factory status:*)",
+      "Bash(tools/factory issue:*)", "Bash(tools/factory ready:*)", "Bash(tools/factory claim:*)",
+      "Bash(tools/factory release:*)", "Bash(tools/factory gate:*)", "Bash(tools/factory attest:*)",
+      "Bash(tools/factory pr-wait:*)", "Bash(tools/factory pr-comments:*)",
+      "Bash(tools/factory pr-answer:*)", "Bash(tools/factory cleanup:*)",
       "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
       "Bash(git branch:*)", "Bash(git switch:*)", "Bash(git add:*)", "Bash(git commit:*)",
       "Bash(git fetch:*)", "Bash(git pull --ff-only:*)", "Bash(git worktree:*)",
@@ -13,7 +18,11 @@
       "Bash(gh issue view:*)", "Bash(gh issue list:*)", "Bash(gh run view:*)", "Bash(gh run list:*)"
     ],
     "ask": [
+      "Bash(git *--upload-pack*)", "Bash(git ls-remote -u*)", "Bash(git ls-remote * -u*)",
       "Bash(gh pr merge:*)", "Bash(git push --force:*)", "Bash(git push -f:*)", "Bash(git reset --hard:*)"
+    ],
+    "deny": [
+      "Read(~/.ssh/**)", "Read(~/.aws/**)"
     ]
   }
 }
