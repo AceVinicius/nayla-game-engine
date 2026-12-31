@@ -8,6 +8,11 @@
 #
 # Patterns are extended regexes (grep -E). Include checks are case-insensitive;
 # the allocation and output checks stay case-sensitive, as before.
+include(CheckCCompilerFlag)
+include(CheckCSourceCompiles)
+include(CheckLinkerFlag)
+include(CheckPIESupported)
+
 set(NAYLA_FORBID_PATTERN_SCRIPT "${CMAKE_SOURCE_DIR}/cmake/forbid-pattern.sh")
 
 # The shell of the forbid_* checks and the shell-based tests. On Windows it is
@@ -21,10 +26,97 @@ else()
   find_program(NAYLA_BASH bash REQUIRED)
 endif()
 
+# The hardening this toolchain supports. Sets in the caller:
+# NAYLA_HARDENING_COMPILE and NAYLA_HARDENING_LINK (options),
+# NAYLA_HARDENING_FORTIFY (a $<CONFIG> condition) and
+# NAYLA_HARDENING_FORTIFY_LEVEL. tests/architecture reads it too, so that the
+# test expects what the helper decided.
+# GCC, Clang and AppleClang follow the OpenSSF guide, each option only where a
+# probe accepts it (compiler, linker, architecture):
+# https://best.openssf.org/Compiler-Hardening-Guides/Compiler-Options-Hardening-Guide-for-C-and-C++.html
+# _FORTIFY_SOURCE needs optimization and conflicts with sanitizers, so only the
+# optimized configurations without -fsanitize get it. Level 3 needs GCC 12 with
+# glibc, which otherwise warns and uses 2:
+# https://github.com/bminor/glibc/blob/glibc-2.35/include/features.h
+# MSVC:
+# https://learn.microsoft.com/en-us/cpp/build/reference/sdl-enable-additional-security-checks
+# https://learn.microsoft.com/en-us/cpp/build/reference/guard-enable-control-flow-guard
+# https://learn.microsoft.com/en-us/cpp/build/reference/dynamicbase
+# https://learn.microsoft.com/en-us/cpp/build/reference/cetcompat (x64 only)
+function(nayla_hardening_options)
+  set(_compile "")
+  set(_link "")
+  set(_fortify "")
+  set(_level 2)
+  if(MSVC)
+    set(_compile /sdl /guard:cf)
+    set(_link /guard:cf /DYNAMICBASE)
+    if(CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+      list(APPEND _link /CETCOMPAT)
+    endif()
+  else()
+    # An ignored option must fail its probe, not warn in every compile.
+    set(CMAKE_REQUIRED_FLAGS -Werror)
+    foreach(_flag IN ITEMS -fstack-protector-strong -fstack-clash-protection
+        -fstrict-flex-arrays=3 -fcf-protection=full -mbranch-protection=standard)
+      string(MAKE_C_IDENTIFIER "NAYLA_HAS${_flag}" _has)
+      check_c_compiler_flag(${_flag} ${_has})
+      if(${_has})
+        list(APPEND _compile ${_flag})
+      endif()
+    endforeach()
+    # ELF only: other linkers reject -z.
+    foreach(_z IN ITEMS relro now noexecstack)
+      check_linker_flag(C "LINKER:-z,${_z}" NAYLA_HAS_Z_${_z})
+      if(NAYLA_HAS_Z_${_z})
+        list(APPEND _link "LINKER:-z,${_z}")
+      endif()
+    endforeach()
+    # The libc header is what rejects a level.
+    set(CMAKE_REQUIRED_FLAGS "-Werror -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3")
+    check_c_source_compiles("#include <string.h>\nint main(void) { return 0; }" NAYLA_HAS_FORTIFY_3)
+    if(NAYLA_HAS_FORTIFY_3)
+      set(_level 3)
+    endif()
+    foreach(_config IN ITEMS Release RelWithDebInfo MinSizeRel)
+      string(TOUPPER ${_config} _upper)
+      if(NOT "${CMAKE_C_FLAGS} ${CMAKE_OBJC_FLAGS} ${CMAKE_C_FLAGS_${_upper}} ${CMAKE_OBJC_FLAGS_${_upper}}"
+          MATCHES "-fsanitize=")
+        list(APPEND _fortify ${_config})
+      endif()
+    endforeach()
+  endif()
+  # An empty $<CONFIG:> would match an empty configuration.
+  if(_fortify)
+    list(JOIN _fortify "," _fortify)
+    set(_fortify "$<CONFIG:${_fortify}>")
+  else()
+    set(_fortify 0)
+  endif()
+  set(NAYLA_HARDENING_COMPILE "${_compile}" PARENT_SCOPE)
+  set(NAYLA_HARDENING_LINK "${_link}" PARENT_SCOPE)
+  set(NAYLA_HARDENING_FORTIFY "${_fortify}" PARENT_SCOPE)
+  set(NAYLA_HARDENING_FORTIFY_LEVEL ${_level} PARENT_SCOPE)
+endfunction()
+
+# Applies nayla_hardening_options and PIE to `target`. Called by
+# nayla_target_warnings, so every project target gets it. -U first, as a
+# distribution may predefine _FORTIFY_SOURCE.
+function(nayla_target_hardening target)
+  check_pie_supported(LANGUAGES C)
+  set_target_properties(${target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  nayla_hardening_options()
+  target_compile_options(${target} PRIVATE ${NAYLA_HARDENING_COMPILE}
+    "$<${NAYLA_HARDENING_FORTIFY}:-U_FORTIFY_SOURCE;-D_FORTIFY_SOURCE=${NAYLA_HARDENING_FORTIFY_LEVEL}>")
+  target_link_options(${target} PRIVATE ${NAYLA_HARDENING_LINK})
+endfunction()
+
 # Warning flags for `target`, chosen per compiler by generator expression, so
-# every target gets the same set. Usage: nayla_target_warnings(target [PEDANTIC_ERRORS])
-# GCC, Clang and AppleClang: -Wall -Wextra -Wpedantic, plus -pedantic-errors with
-# PEDANTIC_ERRORS. MSVC: /W4. Warnings-as-errors is not set here; it comes from
+# every target gets the same set, and hardens it (nayla_target_hardening).
+# Usage: nayla_target_warnings(target [PEDANTIC_ERRORS])
+# GCC, Clang and AppleClang: -Wall -Wextra -Wpedantic and the strict set below,
+# plus -pedantic-errors with PEDANTIC_ERRORS. -Werror=format-security is an error
+# even without warnings-as-errors. MSVC: /W4. Warnings-as-errors is not set here; it comes from
 # CMAKE_COMPILE_WARNING_AS_ERROR. Each source language (C, Objective-C) gets its
 # own branch because a $<COMPILE_LANG_AND_ID> genex matches only one language.
 # MSVC has no counterpart to -pedantic-errors (C_STANDARD already selects the
@@ -32,7 +124,9 @@ endif()
 # UTF-8, and without it MSVC reads them in the machine's code page.
 function(nayla_target_warnings target)
   cmake_parse_arguments(PARSE_ARGV 1 _w "PEDANTIC_ERRORS" "" "")
-  set(_gnu_flags -Wall -Wextra -Wpedantic)
+  set(_gnu_flags -Wall -Wextra -Wpedantic
+    -Wconversion -Wsign-conversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes
+    -Wformat=2 -Wvla -Wundef -Wimplicit-fallthrough -Werror=format-security)
   if(_w_PEDANTIC_ERRORS)
     list(APPEND _gnu_flags -pedantic-errors)
   endif()
@@ -42,6 +136,7 @@ function(nayla_target_warnings target)
       "$<$<COMPILE_LANG_AND_ID:${_lang},MSVC>:/W4;/utf-8>"
     )
   endforeach()
+  nayla_target_hardening(${target})
 endfunction()
 
 # Reads a pattern file (one ERE per line, no comment lines) into `out` as one

@@ -1,6 +1,8 @@
 #!/bin/bash
 # Tests of `tools/factory claim|release|ready` (rules/tooling.md): which session
 # holds an issue and which issues can start. GitHub is never reached.
+# The test rows are functions run by name.
+# shellcheck disable=SC2329
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -167,7 +169,8 @@ ready_goals_lists_due_goals() {
 }
 # The convention of rules/tasks.md: "None" alone, or followed by "." or "(note)".
 ready_none_line_with_a_blocker_is_not_ready() {
-    local n=30 line out=""
+    local n=30 line
+    # shellcheck disable=SC2016 # backticks are part of the issue text
     for line in 'None' '- none' 'None. **Blocks #34** (Win32), which needs MSVC.' \
         '- None (#79 also edits `tools/factory`, in other functions)' 'None (foundational task).' \
         'None, except #5' 'None yet, blocked by #5' 'None. Blocked by #5.' 'None (after #5)' 'None besides #5'; do
@@ -180,6 +183,23 @@ ready_none_line_with_a_blocker_is_not_ready() {
     for n in 36 37 38 39 40; do
         grep -q "issue $n skipped" "$FIX/err" || { fail "issue $n skipped without a word"; return 1; }
     done
+}
+# An issue labelled `proposed` is not approved (rules/tasks.md § Audits).
+ready_never_lists_proposed() {
+    world
+    jq 'map(if .number == 11 or .number == 20 then .labels = [{name: "proposed"}] else . end)' \
+        "$FIX/issues.json" >"$FIX/tmp" && mv "$FIX/tmp" "$FIX/issues.json" || return 1
+    listed ready; want "23 12 " || return 1
+    listed ready --goals; want "" || return 1
+    # An open proposal does not hold its goal's check back (next-task § 6).
+    world
+    jq 'map(if .number == 22 then .labels = [{name: "proposed"}] else . end)' \
+        "$FIX/issues.json" >"$FIX/tmp" && mv "$FIX/tmp" "$FIX/issues.json" || return 1
+    listed ready --goals; want "20 21 " || return 1
+    # A rejected proposal is not a finished task of the goal.
+    world
+    echo '[{"number":1,"labels":[{"name":"proposed"}]}]' >"$FIX/closed.20.json"
+    listed ready --goals; want ""
 }
 ready_unknown_is_not_ready() {
     local f

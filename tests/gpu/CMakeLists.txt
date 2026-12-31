@@ -1,3 +1,7 @@
+# MSVC deprecates getenv (C4996, which /sdl makes an error) for a
+# Microsoft-only _s function. gpu_test.h uses the ISO C one correctly.
+add_compile_definitions($<$<C_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
+
 # GPU header checks: gpu/api.h compiles on its own, as C17 and as C23.
 foreach(_std IN ITEMS 17 23)
   set(_name test_gpu_header_c${_std})
@@ -11,13 +15,16 @@ endforeach()
 # ADR-013 Decision 5: a test that needs a GPU is registered only when
 # NAYLA_GPU_BACKEND is a real backend, so a none build has nothing to skip.
 if(NOT NAYLA_GPU_BACKEND STREQUAL "none")
-  foreach(_name IN ITEMS instance device)
+  foreach(_name IN ITEMS instance device resources offscreen triangle)
     add_executable(test_gpu_${_name} ${_name}.c)
     nayla_target_warnings(test_gpu_${_name})
     target_link_libraries(test_gpu_${_name} PRIVATE engine_gpu)
     add_test(NAME contract/gpu_${_name} COMMAND test_gpu_${_name})
     set_tests_properties(contract/gpu_${_name} PROPERTIES SKIP_RETURN_CODE 77)
   endforeach()
+  target_sources(test_gpu_triangle PRIVATE shaders/triangle_spv.c)
+  # A wait that never returns is a failure, not a stuck run.
+  set_tests_properties(contract/gpu_offscreen contract/gpu_triangle PROPERTIES TIMEOUT 120)
 endif()
 
 if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
@@ -36,6 +43,18 @@ if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
   target_link_libraries(test_gpu_device_loss PRIVATE engine_gpu Vulkan::Vulkan)
   add_test(NAME contract/gpu_device_loss COMMAND test_gpu_device_loss)
   set_tests_properties(contract/gpu_device_loss PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+
+  add_executable(test_gpu_resources_memory vulkan_resources.c shaders/triangle_spv.c)
+  nayla_target_warnings(test_gpu_resources_memory)
+  target_link_libraries(test_gpu_resources_memory PRIVATE engine_gpu Vulkan::Vulkan)
+  add_test(NAME contract/gpu_resources_memory COMMAND test_gpu_resources_memory)
+  set_tests_properties(contract/gpu_resources_memory PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+
+  add_executable(test_gpu_commands_driver vulkan_commands.c)
+  nayla_target_warnings(test_gpu_commands_driver)
+  target_link_libraries(test_gpu_commands_driver PRIVATE engine_gpu Vulkan::Vulkan)
+  add_test(NAME contract/gpu_commands_driver COMMAND test_gpu_commands_driver)
+  set_tests_properties(contract/gpu_commands_driver PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 
   # No driver is a failure, and a skip only when declared. The declaration here
   # is the test's subject; CI never makes one for its own GPU tests.

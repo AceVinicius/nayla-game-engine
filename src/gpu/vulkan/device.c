@@ -13,7 +13,7 @@
  * https://github.com/KhronosGroup/Vulkan-Docs/blob/v1.4.341/chapters/devsandqueues.adoc */
 #define PORTABILITY_SUBSET "VK_KHR_portability_subset"
 
-static void flush_messages(const GpuDevice *device) {
+void gpu_vk_device_flush_messages(const GpuDevice *device) {
     gpu_vk_messages_flush(&device->instance->messages, device->instance->logger);
 }
 
@@ -25,6 +25,17 @@ void gpu_vk_device_set_lost(GpuDevice *device, VkResult reason) {
     ENGINE_LOG_ERROR(device->instance->logger, "Gpu", "the device is lost: %s (%d)", gpu_vk_result_name(reason),
                      (int)reason);
     (void)reason; /* the log macros compile away at high ENGINE_LOG_COMPILE_MIN_LEVEL */
+}
+
+EngineResult gpu_vk_device_fail(GpuDevice *device, const char *what, VkResult driver) {
+    if (driver == VK_ERROR_DEVICE_LOST) {
+        gpu_vk_device_set_lost(device, driver);
+    } else {
+        ENGINE_LOG_ERROR(device->instance->logger, "Gpu", "%s failed: %s (%d)", what, gpu_vk_result_name(driver),
+                         (int)driver);
+    }
+    (void)what;
+    return gpu_vk_driver_result(driver);
 }
 
 /* What gpu_vk_select judges. `families` holds GPU_VK_MAX_QUEUE_FAMILIES. */
@@ -130,7 +141,17 @@ static EngineResult create_vk_device(GpuDevice *device, const GpuAdapter *adapte
         return fail(device->instance, "vkCreateDevice", driver, ENGINE_RESULT_NOT_SUPPORTED);
     }
     device->queue.device = device;
+    device->queue.family = family;
     vkGetDeviceQueue(device->vk, family, 0, &device->queue.vk);
+    const VkSemaphoreTypeCreateInfo timeline = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
+                                                .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE};
+    const VkSemaphoreCreateInfo semaphore_info = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+                                                  .pNext = &timeline};
+    driver = vkCreateSemaphore(device->vk, &semaphore_info, NULL, &device->queue.timeline);
+    if (driver != VK_SUCCESS) {
+        vkDestroyDevice(device->vk, NULL);
+        return fail(device->instance, "vkCreateSemaphore", driver, ENGINE_RESULT_NOT_SUPPORTED);
+    }
     return ENGINE_RESULT_SUCCESS;
 }
 
@@ -163,16 +184,19 @@ EngineResult gpu_device_create(GpuDevice **out, GpuAdapter *adapter, const Engin
     device->allocator = allocator;
     device->instance = instance;
     device->physical_device = adapter->physical_device;
-    device->queue_family = family;
 
     bool present = false;
     const EngineResult result = create_vk_device(device, adapter, family, &present);
-    flush_messages(device);
+    gpu_vk_device_flush_messages(device);
     if (result != ENGINE_RESULT_SUCCESS) {
         engine_free(allocator, device);
         return result;
     }
     device->capabilities = gpu_vk_capabilities(&record, present);
+    VkPhysicalDeviceProperties properties;
+    vkGetPhysicalDeviceProperties(adapter->physical_device, &properties);
+    device->max_allocations = properties.limits.maxMemoryAllocationCount;
+    vkGetPhysicalDeviceMemoryProperties(adapter->physical_device, &device->memory);
     instance->device_count++;
     *out = device;
     return ENGINE_RESULT_SUCCESS;
@@ -182,7 +206,14 @@ void gpu_device_destroy(GpuDevice *device) {
     if (!device) {
         return;
     }
-    /* GPU-014. It returns on a lost device too (GPU-016). */
+    if (device->child_count != 0) {
+        /* GPU-014: leak rather than pull the device from under a child. */
+        gpu_vk_device_flush_messages(device);
+        ENGINE_LOG_ERROR(device->instance->logger, "Gpu", "device destroyed with %u live children; it is leaked",
+                         (unsigned)device->child_count);
+        return;
+    }
+    /* It returns on a lost device too (GPU-016). */
     const VkResult idle = vkDeviceWaitIdle(device->vk);
     if (idle == VK_ERROR_DEVICE_LOST) {
         gpu_vk_device_set_lost(device, idle);
@@ -190,8 +221,9 @@ void gpu_device_destroy(GpuDevice *device) {
         ENGINE_LOG_ERROR(device->instance->logger, "Gpu", "vkDeviceWaitIdle failed: %s (%d)",
                          gpu_vk_result_name(idle), (int)idle);
     }
+    vkDestroySemaphore(device->vk, device->queue.timeline, NULL);
     vkDestroyDevice(device->vk, NULL);
-    flush_messages(device);
+    gpu_vk_device_flush_messages(device);
     device->instance->device_count--;
     engine_free(device->allocator, device);
 }
@@ -199,7 +231,7 @@ void gpu_device_destroy(GpuDevice *device) {
 EngineResult gpu_device_get_capabilities(const GpuDevice *device, GpuCapabilities *out) {
     GPU_RESET(out, (GpuCapabilities){0});
     if (device) {
-        flush_messages(device);
+        gpu_vk_device_flush_messages(device);
     }
     if (!device || !out) {
         return ENGINE_RESULT_INVALID_ARGUMENT;
@@ -212,24 +244,6 @@ GpuQueue *gpu_device_get_queue(GpuDevice *device) {
     if (!device) {
         return NULL;
     }
-    flush_messages(device);
+    gpu_vk_device_flush_messages(device);
     return &device->queue;
-}
-
-/* GPU-061. Nothing can be submitted yet (#110), so 0 is the only value that was
- * ever "returned", and it is reached. */
-EngineResult gpu_queue_wait(GpuQueue *queue, uint64_t value, uint64_t timeout_ns, bool *out_reached) {
-    (void)timeout_ns;
-    GPU_RESET(out_reached, false);
-    if (queue) {
-        flush_messages(queue->device);
-    }
-    if (!queue || !out_reached || value != 0) {
-        return ENGINE_RESULT_INVALID_ARGUMENT;
-    }
-    if (queue->device->lost) {
-        return ENGINE_RESULT_NOT_SUPPORTED;
-    }
-    *out_reached = true;
-    return ENGINE_RESULT_SUCCESS;
 }

@@ -24,6 +24,12 @@ nayla_target_warnings(test_logger_unit)
 target_link_libraries(test_logger_unit PRIVATE engine_foundation)
 add_test(NAME unit/logger COMMAND test_logger_unit)
 
+# The argument checks the GPU backends share
+add_executable(test_gpu_args test_gpu_args.c)
+nayla_target_warnings(test_gpu_args)
+target_link_libraries(test_gpu_args PRIVATE engine_gpu_api engine_foundation)
+add_test(NAME unit/gpu_args COMMAND test_gpu_args)
+
 # The Vulkan backend's conversion and judgement of driver data, on made-up records: it needs
 # the loader to link, and no driver.
 if(TARGET engine_gpu_vulkan)

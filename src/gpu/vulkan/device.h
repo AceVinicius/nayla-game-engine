@@ -10,16 +10,22 @@
 struct GpuQueue {
     GpuDevice *device;
     VkQueue vk;
+    uint32_t family;
+    VkSemaphore timeline; /* reaches each submission's value (GPU-060) */
+    uint64_t last_value;  /* the latest returned; 0: none yet */
 };
 
 struct GpuDevice {
     const EngineAllocator *allocator;
     GpuInstance *instance; /* parent; its logger and queued messages (GPU-013) */
     VkDevice vk;
-    VkPhysicalDevice physical_device; /* and the family of `queue`, for surface queries */
-    uint32_t queue_family;
+    VkPhysicalDevice physical_device; /* for surface queries */
     GpuQueue queue;
     GpuCapabilities capabilities;
+    VkPhysicalDeviceMemoryProperties memory;
+    uint32_t max_allocations, allocation_count; /* the driver's limit on live VkDeviceMemory */
+    uint32_t child_count;                       /* live children (GPU-014) */
+    GpuTexture *new_textures; /* awaiting their first transition (resource.h) */
     bool lost; /* GPU-016: sticky, set only by gpu_vk_device_set_lost */
 };
 
@@ -27,5 +33,13 @@ struct GpuDevice {
  * point that returns EngineResult checks `lost` after its argument and state
  * checks. */
 void gpu_vk_device_set_lost(GpuDevice *device, VkResult reason);
+
+/* A failed driver call after the device exists (GPU-011, GPU-016): logs it,
+ * or records the loss, and gives the result. */
+EngineResult gpu_vk_device_fail(GpuDevice *device, const char *what, VkResult driver);
+
+/* GPU-012: logs the queued driver messages; every call on a device or its
+ * children does. */
+void gpu_vk_device_flush_messages(const GpuDevice *device);
 
 #endif

@@ -143,22 +143,16 @@ void gpu_surface_destroy(GpuSurface *surface) {
     engine_free(surface->allocator, surface);
 }
 
-/* GPU-010, GPU-011, GPU-072: a failed surface query. */
+/* GPU-011, GPU-016, GPU-072: a failed surface query. */
 static EngineResult query_failure(GpuDevice *device, GpuSurface *surface, const char *what, VkResult driver) {
-    const GpuInstance *instance = surface->instance;
-    if (driver == VK_ERROR_DEVICE_LOST) {
-        gpu_vk_device_set_lost(device, driver);
-        return ENGINE_RESULT_NOT_SUPPORTED;
+    if (driver != VK_ERROR_SURFACE_LOST_KHR) {
+        return gpu_vk_device_fail(device, what, driver);
     }
-    if (driver == VK_ERROR_SURFACE_LOST_KHR) {
-        if (!surface->lost_logged) {
-            surface->lost_logged = true;
-            ENGINE_LOG_ERROR(instance->logger, "Gpu", "the surface is lost: %s", gpu_vk_result_name(driver));
-        }
-        return ENGINE_RESULT_NOT_SUPPORTED;
+    if (!surface->lost_logged) {
+        surface->lost_logged = true;
+        ENGINE_LOG_ERROR(surface->instance->logger, "Gpu", "the surface is lost: %s", gpu_vk_result_name(driver));
     }
-    ENGINE_LOG_ERROR(instance->logger, "Gpu", "%s failed: %s (%d)", what, gpu_vk_result_name(driver), (int)driver);
-    return gpu_vk_driver_result(driver);
+    return ENGINE_RESULT_NOT_SUPPORTED;
 }
 
 /* GPU-071: the queue family presents, a GPU-045 format is offered and, on
@@ -166,7 +160,7 @@ static EngineResult query_failure(GpuDevice *device, GpuSurface *surface, const 
 static EngineResult query_present(GpuDevice *device, GpuSurface *surface, bool *out) {
     VkBool32 supported = VK_FALSE;
     VkResult driver =
-        vkGetPhysicalDeviceSurfaceSupportKHR(device->physical_device, device->queue_family, surface->vk, &supported);
+        vkGetPhysicalDeviceSurfaceSupportKHR(device->physical_device, device->queue.family, surface->vk, &supported);
     if (driver != VK_SUCCESS) {
         return query_failure(device, surface, "vkGetPhysicalDeviceSurfaceSupportKHR", driver);
     }
@@ -211,7 +205,7 @@ EngineResult gpu_device_can_present(const GpuDevice *device, const GpuSurface *s
         gpu_vk_messages_flush(&surface->instance->messages, surface->instance->logger);
     }
     if (device) {
-        gpu_vk_messages_flush(&device->instance->messages, device->instance->logger);
+        gpu_vk_device_flush_messages(device);
     }
     if (!device || !surface || !out || surface->instance != device->instance) {
         return ENGINE_RESULT_INVALID_ARGUMENT;
@@ -224,6 +218,6 @@ EngineResult gpu_device_can_present(const GpuDevice *device, const GpuSurface *s
     }
     /* The API takes both as const; a query changes only their loss flags. */
     const EngineResult result = query_present(device->queue.device, surface->self, out);
-    gpu_vk_messages_flush(&device->instance->messages, device->instance->logger);
+    gpu_vk_device_flush_messages(device);
     return result;
 }

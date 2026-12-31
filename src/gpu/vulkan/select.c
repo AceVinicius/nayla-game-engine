@@ -35,6 +35,35 @@ GpuCapabilities gpu_vk_capabilities(const GpuVkAdapterRecord *record, bool prese
     return (GpuCapabilities){
         .max_buffer_size = record->max_buffer_size > INT64_MAX ? INT64_MAX : record->max_buffer_size,
         .max_texture_dimension_2d = record->max_image_dimension_2d / DIMENSION_STEP * DIMENSION_STEP,
-        .flags = present ? GPU_CAPABILITY_PRESENT : 0,
+        /* GPU-100: of the three formats, SPIR-V. */
+        .flags = GPU_CAPABILITY_SHADER_SPIRV | (present ? GPU_CAPABILITY_PRESENT : 0),
     };
+}
+
+uint32_t gpu_vk_memory_type(const VkPhysicalDeviceMemoryProperties *memory, uint32_t type_bits,
+                            VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred) {
+    /* Lazy memory is for transient attachments only; protected and AMD
+     * device-coherent memory need features that are not enabled. */
+    const VkMemoryPropertyFlags unusable = VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT |
+                                           VK_MEMORY_PROPERTY_PROTECTED_BIT |
+                                           VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD;
+    uint32_t best = GPU_VK_NO_MEMORY_TYPE;
+    int best_score = -1;
+    for (uint32_t i = 0; i < memory->memoryTypeCount && i < VK_MAX_MEMORY_TYPES; i++) {
+        const VkMemoryType type = memory->memoryTypes[i];
+        if (!(type_bits & (1u << i)) || (type.propertyFlags & required) != required ||
+            (type.propertyFlags & unusable) || type.heapIndex >= memory->memoryHeapCount ||
+            type.heapIndex >= VK_MAX_MEMORY_HEAPS) {
+            continue;
+        }
+        int score = 0;
+        for (VkMemoryPropertyFlags rest = type.propertyFlags & preferred; rest != 0; rest &= rest - 1) {
+            score++;
+        }
+        if (score > best_score) {
+            best = i;
+            best_score = score;
+        }
+    }
+    return best;
 }

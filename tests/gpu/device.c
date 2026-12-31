@@ -48,7 +48,7 @@ static int queries(GpuDevice *device) {
           (unsigned long long)first.max_buffer_size);
     CHECK(first.max_texture_dimension_2d > 0 && first.max_texture_dimension_2d % 64 == 0, "max dimension %u",
           (unsigned)first.max_texture_dimension_2d);
-    CHECK((first.flags & ~GPU_CAPABILITY_PRESENT) == 0, "unknown flags 0x%x", (unsigned)first.flags);
+    CHECK((first.flags & ~GPU_CAPABILITY_PRESENT) == GPU_CAPABILITY_SHADER_SPIRV, "unknown flags 0x%x", (unsigned)first.flags);
     CHECK(first.max_buffer_size == second.max_buffer_size &&
               first.max_texture_dimension_2d == second.max_texture_dimension_2d && first.flags == second.flags,
           "the capabilities changed");

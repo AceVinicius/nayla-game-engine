@@ -248,6 +248,46 @@ static int cmd_copy_texture_to_buffer(void) {
     return 0;
 }
 
+static int shader_create(void) {
+    static const uint8_t code[4] = {0};
+    const GpuShaderDesc desc = {code, sizeof code, GPU_SHADER_FORMAT_SPIRV, GPU_SHADER_STAGE_VERTEX};
+    EXPECT_NO_OBJECT(GpuShader, gpu_shader_create(&out, NULL, engine_default_allocator(), &desc));
+    EXPECT(gpu_shader_create(NULL, NULL, NULL, NULL), ENGINE_RESULT_INVALID_ARGUMENT);
+    return 0;
+}
+
+static int shader_destroy(void) {
+    gpu_shader_destroy(NULL);
+    return 0;
+}
+
+static int graphics_pipeline_create(void) {
+    const GpuGraphicsPipelineDesc desc = {0};
+    EXPECT_NO_OBJECT(GpuPipeline, gpu_graphics_pipeline_create(&out, NULL, engine_default_allocator(), &desc));
+    EXPECT(gpu_graphics_pipeline_create(NULL, NULL, NULL, NULL), ENGINE_RESULT_INVALID_ARGUMENT);
+    return 0;
+}
+
+static int pipeline_destroy(void) {
+    gpu_pipeline_destroy(NULL);
+    return 0;
+}
+
+static int cmd_bind_pipeline(void) {
+    EXPECT(gpu_cmd_bind_pipeline(NULL, NULL), ENGINE_RESULT_INVALID_ARGUMENT);
+    return 0;
+}
+
+static int cmd_bind_vertex_buffer(void) {
+    EXPECT(gpu_cmd_bind_vertex_buffer(NULL, NULL, 0), ENGINE_RESULT_INVALID_ARGUMENT);
+    return 0;
+}
+
+static int cmd_draw(void) {
+    EXPECT(gpu_cmd_draw(NULL, 3), ENGINE_RESULT_INVALID_ARGUMENT);
+    return 0;
+}
+
 static int queue_submit(void) {
     EXPECT_OUT(uint64_t, UINT64_MAX, 0, gpu_queue_submit(NULL, NULL, &out), ENGINE_RESULT_INVALID_ARGUMENT);
     EXPECT(gpu_queue_submit(NULL, NULL, NULL), ENGINE_RESULT_INVALID_ARGUMENT);
@@ -326,7 +366,9 @@ int main(void) {
         CASE(cmd_copy_texture_to_buffer), CASE(queue_submit), CASE(queue_wait),
         CASE(surface_create), CASE(surface_destroy), CASE(swapchain_create),
         CASE(swapchain_destroy), CASE(swapchain_configure), CASE(swapchain_get_info),
-        CASE(swapchain_acquire), CASE(swapchain_present),
+        CASE(swapchain_acquire), CASE(swapchain_present), CASE(shader_create),
+        CASE(shader_destroy), CASE(graphics_pipeline_create), CASE(pipeline_destroy),
+        CASE(cmd_bind_pipeline), CASE(cmd_bind_vertex_buffer), CASE(cmd_draw),
     };
     return RUN_TESTS(tests);
 }

@@ -29,4 +29,13 @@ EngineResult gpu_vk_select(const GpuVkAdapterRecord *record, uint32_t *out_famil
  * extension is enabled. */
 GpuCapabilities gpu_vk_capabilities(const GpuVkAdapterRecord *record, bool present);
 
+#define GPU_VK_NO_MEMORY_TYPE UINT32_MAX
+
+/* The memory type for a resource: allowed by type_bits, with every `required`
+ * flag, and the most of the `preferred` ones, the first of those. Types that
+ * need a feature or a kind of resource this backend does not use are never
+ * chosen. GPU_VK_NO_MEMORY_TYPE: none fits. */
+uint32_t gpu_vk_memory_type(const VkPhysicalDeviceMemoryProperties *memory, uint32_t type_bits,
+                            VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred);
+
 #endif

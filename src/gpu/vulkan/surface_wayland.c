@@ -111,7 +111,7 @@ bool gpu_vk_wayland_pacing_wait(GpuVkWaylandPacing *pacing, uint64_t timeout_ns)
         }
         short events = POLLIN;
         if (wl_display_flush(display) < 0) {
-            if (errno != EAGAIN) {
+            if (errno != EAGAIN && errno != EINTR) {
                 wl_display_cancel_read(display);
                 return false;
             }

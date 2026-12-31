@@ -18,8 +18,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 # gpu_none.c: the entry points not implemented here yet.
-add_library(engine_gpu_vulkan STATIC instance.c device.c surface.c ${_surface_sources} select.c
-  convert.c messages.c ../none/gpu_none.c)
+add_library(engine_gpu_vulkan STATIC instance.c device.c resource.c command.c pipeline.c spirv.c surface.c
+  ${_surface_sources} select.c convert.c messages.c ../none/gpu_none.c)
 # engine_platform_api: native.h only. The executable links engine_platform, which
 # resolves platform_window_get_native (PLATFORM-093).
 target_link_libraries(engine_gpu_vulkan

@@ -136,6 +136,7 @@ run_tests() {
 
 cmd_build() {
     local type="${1:-debug}"
+    # shellcheck disable=SC2015 # a failed echo counts as a failed build too
     build "$type" && echo "build $type: OK ($(built_backend "$type"))" \
         || { echo "build $type: FAILED"; exit 1; }
 }
@@ -194,6 +195,7 @@ cmd_check() {
             || { rmdir "$tree"; die "cannot check out $2"; }
         # EXIT also fires on interrupt: the worktree never outlives the command.
         local q; q="$(printf %q "$tree")"
+        # shellcheck disable=SC2064 # expand now: the locals are gone when EXIT fires
         trap "git -C $(printf %q "$PROJECT_DIR") worktree remove --force $q 2>/dev/null \
             || echo \"warning: could not remove worktree \"$q >&2" EXIT
         echo "ref $2 @ $(git -C "$tree" rev-parse --short HEAD)"
@@ -226,8 +228,10 @@ cmd_prove() {
     local file="$1" inject="$2" regex="$3" type=debug
     [ -f "$file" ] || [ ! -e "$file" ] || die "not a regular file: $file"
     local existed=1 backup out
+    # shellcheck disable=SC2015 # die is meant for either mktemp failing
     backup="$(mktemp)" && out="$(mktemp)" || die "cannot create temp files; nothing was changed"
     if [ -f "$file" ]; then
+        # shellcheck disable=SC2015 # die is meant for cp or cmp failing
         cp "$file" "$backup" && cmp -s "$file" "$backup" || die "backup of $file failed; nothing was changed"
     else
         existed=0
@@ -277,6 +281,7 @@ cmd_prove() {
 
 # gh prints "hint:" blocks on some calls; drop them so they never reach context.
 # Exit status is gh's: grep -v finding nothing to print is not a failure.
+# shellcheck disable=SC2016 # backticks in the pattern are literal
 gh_q() { gh "$@" 2>/dev/null | { grep -vE '^(hint: if you need to wait|    gh event listen|  - (It prints the first event|Add `--timeout`|Events carry no details|It misses changes|See `gh event listen|Event subscriptions are in preview))' || true; }; }
 
 # Trust: the repository is public. Only the owner (from REPO) is trusted for
@@ -377,7 +382,7 @@ pr_wait_run() {
     copilot_reviews() {
         local out
         out="$(gh_q api --paginate "repos/$REPO/pulls/$pr/reviews" \
-            -q "$JQ_TRUST[.[]|select(.user.login|copilot)]|length")" || return 1
+            -q "${JQ_TRUST}[.[]|select(.user.login|copilot)]|length")" || return 1
         printf '%s' "$out" | awk '{s += $1} END {if (NR) print s}'
     }
     # Pending Copilot requests: a count, or nothing if the query failed. GraphQL,
@@ -444,7 +449,7 @@ pr_wait_run() {
     # is unknown, never zero.
     local skipped
     if skipped="$(gh_q api --paginate "repos/$REPO/pulls/$pr/reviews" \
-            -q "$JQ_TRUST[.[]|select(.commit_id == \"$head\" and (.user.login|trusted|not))]|length")"
+            -q "${JQ_TRUST}[.[]|select(.commit_id == \"$head\" and (.user.login|trusted|not))]|length")"
     then
         skipped="$(printf '%s\n' "$skipped" | awk '{s += $1} END {print s + 0}')"
         [ "$skipped" -eq 0 ] || echo "skipped $skipped review(s) by untrusted authors"
@@ -481,14 +486,20 @@ warn_unproven() {
         END { flush() }'
 }
 
-# Issue title, state and body only: no comments, no gh hints. An issue by
+# Issue title, state, labels and body only: no comments, no gh hints. An issue by
 # anyone but the owner is refused, title included.
 cmd_issue() {
     [ -n "${1:-}" ] || die "usage: factory issue <number>"
     local out
-    out="$(gh_q issue view "$1" --repo "$REPO" --json number,title,state,body,author \
-        -q 'if .author.login == "'"$OWNER"'"
-            then "#" + (.number|tostring) + " " + .title + " [" + .state + "]\n\n" + .body
+    # shellcheck disable=SC2016 # jq variables, not shell
+    out="$(gh_q issue view "$1" --repo "$REPO" --json number,title,state,body,author,labels \
+        -q '[.labels[]?.name] as $labels | if .author.login == "'"$OWNER"'"
+            then "#" + (.number|tostring) + " " + .title + " [" + .state + "]"
+                + (if $labels == [] then "" else "\nLabels: " + ($labels | join(", ")) end)
+                + (if any($labels[]; . == "proposed")
+                    then "\nwarning: labelled proposed: not approved, do not start it (rules/tasks.md § Audits)"
+                    else "" end)
+                + "\n\n" + .body
             else "untrusted " + (.author.login // "unknown") end')"
     [ -n "$out" ] || die "issue $1 not found (or gh is not authenticated)"
     case "$out" in
@@ -554,6 +565,95 @@ has_criteria() {
         END { exit !n }'
 }
 
+# Audit agents file issues only through `propose`: labelled `proposed`, which
+# means not approved until the owner removes it (rules/tasks.md § Audits).
+PROPOSED_CAP=3
+ISSUE_LIMIT=1000
+
+# "<number>|<state>|<labels>|<title>" for every issue of the owner. Fails when
+# the answer is unknown: gh failed, or the list may be cut at the limit.
+owner_issues() {
+    local out
+    out="$(gh_q issue list --repo "$REPO" --author "$OWNER" --state all --limit "$ISSUE_LIMIT" \
+        --json number,state,labels,title -q '"ok", (.[] | [(.number | tostring), .state,
+            ([.labels[].name] | join(",")), (.title | gsub("[[:cntrl:]]"; " "))] | join("|"))')" || return 1
+    [ "${out%%$'\n'*}" = ok ] && [ "$(grep -c . <<<"$out")" -le "$ISSUE_LIMIT" ] || return 1
+    sed 1d <<<"$out"
+}
+
+cmd_issues() {
+    [ $# -eq 0 ] || die "usage: factory issues"
+    local issues
+    issues="$(owner_issues)" || die "issues: cannot list issues"
+    awk -F'|' 'NF { t = $0; sub(/^[^|]*\|[^|]*\|[^|]*\|/, "", t); print "#" $1 " [" $2 "] [" $3 "] " t }' <<<"$issues"
+}
+
+# True if the body on stdin has a "## Dependencies" section that `ready` can read
+# (rules/tasks.md): only "None" or "- #N..." lines.
+has_dependencies() {
+    awk '{ sub(/\r$/, "") }
+        /^##? / { inside = tolower($0) ~ /^## +dependencies *$/; next }
+        inside && !/^[ \t]*$/ {
+            if (/^([-*+] +)?[Nn]one\.?[ \t]*$/ || /^[-*+] +#[0-9]/) n++; else bad = 1
+        }
+        END { exit bad || !n }'
+}
+
+# propose <title> - (body on stdin): the only way an audit creates an issue.
+# propose --room: how many more may be proposed; exit 3 if none.
+cmd_propose() {
+    local usage='usage: factory propose (<title> - | --room), the body on stdin'
+    local title="" body="" issues open room url
+    if [ "${1:-}" = --room ]; then
+        [ $# -eq 1 ] || die "$usage"
+    else
+        # No file path: an audit must not publish a file it names.
+        [ $# -eq 2 ] && [ "$2" = - ] || die "$usage"
+        [[ "$1" =~ [^[:space:]] && "$1" != *[$'\n\r|']* ]] || die "propose: the title must be one line, without '|'"
+        title="$1"
+        body="$(cat)" || die "propose: cannot read the body"
+        has_criteria <<<"$body" && [ -z "$(warn_unproven <<<"$body")" ] \
+            || die "propose: the body needs '## Acceptance' checkboxes, each with 'Proof:'"
+        has_dependencies <<<"$body" || die "propose: the body needs '## Dependencies' with 'None' or '- #N' lines"
+    fi
+    # One propose at a time from list to create, or both pass the checks. Never
+    # released: the claim of a dead process can be taken.
+    if [ -n "$title" ]; then
+        local FACTORY_OWNER_PID=$$ wait_until=$((SECONDS + ${PROPOSE_WAIT:-30}))
+        until cmd_claim claim propose >/dev/null; do
+            [ "$SECONDS" -lt "$wait_until" ] || die "propose: another propose is running, nothing created"
+            sleep 0.2
+        done
+    fi
+    issues="$(owner_issues)" || die "propose: cannot list issues, nothing created"
+    open="$(awk -F'|' '$2 == "OPEN" && index("," $3 ",", ",proposed,") { n++ } END { print n + 0 }' <<<"$issues")" \
+        || die "propose: cannot count the proposals"
+    room=$((PROPOSED_CAP > open ? PROPOSED_CAP - open : 0))
+    if [ -z "$title" ]; then
+        local labels
+        labels="$(gh_q label list --repo "$REPO" --limit 1000 --json name -q '"ok", .[].name')" \
+            && [ "${labels%%$'\n'*}" = ok ] || die "propose: cannot list labels"
+        grep -qxF proposed <<<"$labels" \
+            || die "propose: the label 'proposed' does not exist (gh label create proposed)"
+        echo "$room"
+        [ "$room" -gt 0 ] || return 3
+        return 0
+    fi
+    [ "$room" -gt 0 ] || { echo "propose: refused, $open open proposed issues (cap $PROPOSED_CAP)"; return 3; }
+    # ENVIRON, not -v: awk would expand backslashes in the title.
+    if T="$title" awk '
+        function norm(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return tolower(s) }
+        { sub(/^[^|]*\|[^|]*\|[^|]*\|/, ""); if (norm($0) == norm(ENVIRON["T"])) found = 1 }
+        END { exit !found }' <<<"$issues"
+    then
+        die "propose: an issue already has this title, nothing created"
+    fi
+    url="$(gh_q issue create --repo "$REPO" --title "$title" --body "$body" --label proposed \
+        --assignee @me --project "Nayla Game Engine")" && [ -n "$url" ] \
+        || die "propose: gh issue create failed (does the label 'proposed' exist?)"
+    echo "$url"
+}
+
 # Sets GATE_SHA and GATE_REASONS (empty: eligible by content). Any failed query
 # exits 2: unknown is never eligible.
 gate_class() {
@@ -576,6 +676,7 @@ gate_class() {
     case ",$labels," in *,owner-review,*) reason "PR is labelled owner-review" ;; esac
     # The owner speaking on the PR holds it. Agents only reply inside threads.
     [ "$said" = 0 ] || reason "the owner commented on the PR"
+    # shellcheck disable=SC2016 # jq variables, not shell
     info="$(threads_q "$pr" '"\($t.pageInfo.hasNextPage == false) \([$t.nodes[]
         | select((.isResolved | not) and (.comments.pageInfo.hasNextPage != false
             or any(.comments.nodes[]; (.author.login | owner) and .state != "PENDING")))] | length)"')" \
@@ -591,6 +692,7 @@ gate_class() {
             -q '.author.login + "|" + ([.labels[].name]|join(","))')" || die "cannot read issue $issue"
         [ "${info%%|*}" = "$OWNER" ] || reason "issue $issue is not the owner's"
         case ",${info#*|}," in *,owner-review,*) reason "issue $issue is labelled owner-review" ;; esac
+        case ",${info#*|}," in *,proposed,*) reason "issue $issue is labelled proposed (not approved)" ;; esac
         info="$(gh_q issue view "$issue" --repo "$REPO" --json body -q .body)" || die "cannot read issue $issue"
         has_criteria <<<"$info" || reason "issue $issue has no acceptance criteria"
         [ -z "$(warn_unproven <<<"$info")" ] || reason "issue $issue has criteria without Proof:"
@@ -835,10 +937,13 @@ claim_read() {
 }
 
 # claim <issue> / release <issue>. Exit 0 done, 3 another live session holds it.
+# The names `audit` (tools/audit) and `propose` in place of an issue are locks.
 cmd_claim() {
     local verb="$1" issue="${2:-}" tmp record
-    [[ "$issue" =~ ^0*([1-9][0-9]*)$ ]] || die "usage: factory $verb <issue-number>"
-    issue="${BASH_REMATCH[1]}"
+    if [ "$issue" != audit ] && [ "$issue" != propose ]; then
+        [[ "$issue" =~ ^0*([1-9][0-9]*)$ ]] || die "usage: factory $verb <issue-number>"
+        issue="${BASH_REMATCH[1]}"
+    fi
     claim_setup
     [ -n "$MINE" ] || die "$verb: no live session process (CLAUDE_PID; in a terminal set FACTORY_OWNER_PID=\$\$)"
     record="$MINE"
@@ -866,7 +971,9 @@ unclaimed() { claim_read "$1"; [ "$HOLDER" = free ] || [ "$HOLDER" = dead ]; }
 # deps: issue numbers under "## Dependencies", or "?" if that section is missing
 # or has a line that is neither "None" nor a list item starting with "#N"
 # (rules/tasks.md says what a "None" line may hold).
-READY_JQ='def refs: [scan("#([0-9]+)") | .[0] | tonumber | tostring];
+# shellcheck disable=SC2016 # a jq program, not shell
+READY_JQ='def approved: any(.labels[]?; .name == "proposed") | not;
+def refs: [scan("#([0-9]+)") | .[0] | tonumber | tostring];
 def none: test("^([-*+] +)?none *($|[.(])"; "i")
     and (test("(blocked|except|depends|after|requires|needs|until).*#[0-9]"; "i") | not);
 def section: reduce .[] as $line ({on: false, found: false, out: []};
@@ -876,15 +983,16 @@ def deps: section as $s | $s.out
     | if ($s.found | not) or length == 0
          or any(.[]; (none or test("^[ \t]*([-*+]|[0-9]+[.)]) +#[0-9]")) | not) then "?"
       else [.[] | select(none | not) | refs[]] | unique | join(" ") end;
-"ok", (.[] | ((.body // "") | gsub("\r"; "") | split("\n")) as $lines
+"ok", (.[] | select(approved) | ((.body // "") | gsub("\r"; "") | split("\n")) as $lines
     | [(.number | tostring), (if .title | startswith("GOAL:") then "1" else "0" end), ($lines | deps),
        ([$lines[] | select(test("^Parent: *#[0-9]")) | refs[]] | join(" ")),
        (.title | gsub("[|[:cntrl:]]"; " "))] | join("|"))'
 
-# The issues that can start now, "<n> <title>" per line: open, the owner's, not a
-# GOAL, every dependency closed, no open PR, not claimed. Those that unblock the
-# most come first. --goals lists instead the goals due for their check: no open
-# task, at least one closed. Unknown is never ready.
+# The issues that can start now, "<n> <title>" per line: open, the owner's, not
+# labelled proposed, not a GOAL, every dependency closed, no open PR, not
+# claimed. Those that unblock the most come first. --goals lists instead the
+# goals due for their check: no open task, at least one closed; proposed issues
+# count as neither. Unknown is never ready.
 cmd_ready() {
     local goals=0
     case "${1:-}" in
@@ -894,7 +1002,7 @@ cmd_ready() {
     esac
     local issues prs
     issues="$(gh_q issue list --repo "$REPO" --author "$OWNER" --state open --limit 500 \
-        --json number,title,body -q "$READY_JQ")" || die "ready: cannot list issues"
+        --json number,title,body,labels -q "$READY_JQ")" || die "ready: cannot list issues"
     [ "${issues%%$'\n'*}" = ok ] || die "ready: cannot list issues"
     prs="$(gh_q pr list --repo "$REPO" --author "$OWNER" --state open --limit 500 \
         --json headRefName,isCrossRepository,closingIssuesReferences \
@@ -918,7 +1026,8 @@ cmd_ready() {
         if [ "$goals" = 1 ]; then
             [[ "$all_parents" != *" $n "* ]] || continue
             state="$(gh_q issue list --repo "$REPO" --author "$OWNER" --state closed \
-                --search "\"Parent: #$n\" in:body" --json number -q length)" \
+                --search "\"Parent: #$n\" in:body" --json number,labels \
+                -q '[.[] | select(any(.labels[]?; .name == "proposed") | not)] | length')" \
                 || { echo "ready: goal $n unknown (gh failed)" >&2; continue; }
             [[ "$state" =~ ^[1-9][0-9]*$ ]] || ok=0
         else
@@ -1025,6 +1134,8 @@ case "${1:-status}" in
     pr-comments) shift; cmd_pr_comments "$@" ;;
     pr-answer) shift; cmd_pr_answer "$@" ;;
     issue) shift; cmd_issue "$@" ;;
+    issues) shift; cmd_issues "$@" ;;
+    propose) shift; cmd_propose "$@" ;;
     gate) shift; cmd_gate "$@" ;;
     attest) shift; cmd_attest "$@" ;;
     cleanup) shift; cmd_cleanup "$@" ;;
@@ -1032,5 +1143,5 @@ case "${1:-status}" in
     ready) shift; cmd_ready "$@" ;;
     usage) shift; cmd_usage "$@" ;;
     status) cmd_status ;;
-    *) die "usage: factory {check [--ref <ref>]|prove|pr-wait|pr-comments|pr-answer|gate|attest|issue|claim|release|ready|rule|toc|build|test|cleanup|usage|status}" ;;
+    *) die "usage: factory {check [--ref <ref>]|prove|pr-wait|pr-comments|pr-answer|gate|attest|issue|issues|propose|claim|release|ready|rule|toc|build|test|cleanup|usage|status}" ;;
 esac
