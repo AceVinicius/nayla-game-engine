@@ -171,6 +171,10 @@ EngineResult gpu_device_create(GpuDevice **out, GpuAdapter *adapter, const Engin
         return result;
     }
     device->capabilities = gpu_vk_capabilities(&record, present);
+    VkPhysicalDeviceProperties properties;
+    vkGetPhysicalDeviceProperties(adapter->physical_device, &properties);
+    device->max_allocations = properties.limits.maxMemoryAllocationCount;
+    vkGetPhysicalDeviceMemoryProperties(adapter->physical_device, &device->memory);
     instance->device_count++;
     *out = device;
     return ENGINE_RESULT_SUCCESS;
@@ -180,7 +184,14 @@ void gpu_device_destroy(GpuDevice *device) {
     if (!device) {
         return;
     }
-    /* GPU-014. It returns on a lost device too (GPU-016). */
+    if (device->child_count != 0) {
+        /* GPU-014: leak rather than pull the device from under a child. */
+        flush_messages(device);
+        ENGINE_LOG_ERROR(device->instance->logger, "Gpu", "device destroyed with %u live children; it is leaked",
+                         (unsigned)device->child_count);
+        return;
+    }
+    /* It returns on a lost device too (GPU-016). */
     const VkResult idle = vkDeviceWaitIdle(device->vk);
     if (idle == VK_ERROR_DEVICE_LOST) {
         gpu_vk_device_set_lost(device, idle);

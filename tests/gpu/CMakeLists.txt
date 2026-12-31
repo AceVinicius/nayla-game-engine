@@ -11,7 +11,7 @@ endforeach()
 # ADR-013 Decision 5: a test that needs a GPU is registered only when
 # NAYLA_GPU_BACKEND is a real backend, so a none build has nothing to skip.
 if(NOT NAYLA_GPU_BACKEND STREQUAL "none")
-  foreach(_name IN ITEMS instance device)
+  foreach(_name IN ITEMS instance device resources)
     add_executable(test_gpu_${_name} ${_name}.c)
     nayla_target_warnings(test_gpu_${_name})
     target_link_libraries(test_gpu_${_name} PRIVATE engine_gpu)
@@ -36,6 +36,12 @@ if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
   target_link_libraries(test_gpu_device_loss PRIVATE engine_gpu Vulkan::Vulkan)
   add_test(NAME contract/gpu_device_loss COMMAND test_gpu_device_loss)
   set_tests_properties(contract/gpu_device_loss PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
+
+  add_executable(test_gpu_resources_memory vulkan_resources.c)
+  nayla_target_warnings(test_gpu_resources_memory)
+  target_link_libraries(test_gpu_resources_memory PRIVATE engine_gpu Vulkan::Vulkan)
+  add_test(NAME contract/gpu_resources_memory COMMAND test_gpu_resources_memory)
+  set_tests_properties(contract/gpu_resources_memory PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 
   # No driver is a failure, and a skip only when declared. The declaration here
   # is the test's subject; CI never makes one for its own GPU tests.
