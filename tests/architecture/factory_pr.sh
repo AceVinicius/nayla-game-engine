@@ -1,6 +1,8 @@
 #!/bin/bash
 # Tests of the GitHub commands of tools/factory (rules/tooling.md). GitHub is never
 # reached: stub `gh` and `sleep` come first on PATH.
+# The test rows are functions run by name.
+# shellcheck disable=SC2329
 set -uo pipefail
 
 FACTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/tools/factory"
@@ -100,7 +102,7 @@ fixtures() {
     requested
     echo '{"users":[],"teams":[]}' >"$FIX/rest_requested.json"
     echo "[{\"sha\":\"$OLD_SHA\"}]" >"$FIX/commits.json"
-    review "$BOT[bot]" "$HEAD_SHA" "### Looks fine"
+    review "${BOT}[bot]" "$HEAD_SHA" "### Looks fine"
     threads false "$(thread T1 false false "$(comment 10 "$BOT" "finding one")")"
     echo '{"id":99}' >"$FIX/reply.json"
     echo '{"data":{"resolveReviewThread":{"thread":{"isResolved":true}}}}' >"$FIX/resolve.json"
@@ -186,7 +188,7 @@ answer_at_sign() {
 answered() { threads false "$(thread T1 true false "$(comment 10 "$BOT" x)" "$(comment 11 owner ok)")"; }
 
 wait_later_head() {
-    review "$BOT[bot]" "$OLD_SHA" "### Old review"
+    review "${BOT}[bot]" "$OLD_SHA" "### Old review"
     answered
     run pr-wait 5
     rc_is 0 && requests 0 && out_has "unanswered: 0" && out_has "copilot: ### Old review"
@@ -245,12 +247,12 @@ wait_all_skipped() {
 }
 # The latest Copilot review's headings only; without any, just that it arrived.
 wait_verdict_latest() {
-    jq -nc --arg l "$BOT[bot]" --arg c "$HEAD_SHA" '[{user: {login: $l}, commit_id: $c, body: "### Old verdict"},
+    jq -nc --arg l "${BOT}[bot]" --arg c "$HEAD_SHA" '[{user: {login: $l}, commit_id: $c, body: "### Old verdict"},
         {user: {login: $l}, commit_id: $c, body: "### Needs a closer look\r\nprose"}]' >"$FIX/reviews.json"
     answered
     run pr-wait 5
     out_has "copilot: ### Needs a closer look" && out_has "Old verdict" 0 && out_has prose 0 || return 1
-    review "$BOT[bot]" "$HEAD_SHA" "prose"
+    review "${BOT}[bot]" "$HEAD_SHA" "prose"
     run pr-wait 5
     out_has "copilot: reviewed" && out_has prose 0
 }
@@ -369,12 +371,13 @@ unknown_requested() { answered; echo '[]' >"$FIX/reviews.json"; "$@"; never_ok &
 wait_unknown_requested() { unknown_requested touch "$FIX/requested.fail"; }
 wait_unknown_requested_empty() { unknown_requested cp /dev/null "$FIX/requested.json"; }
 wait_unknown_requested_null() {
+    # shellcheck disable=SC2016 # eval expands $FIX later
     unknown_requested eval 'echo "{\"data\":{\"repository\":{\"pullRequest\":null}}}" >"$FIX/requested.json"'
 }
 
 untrusted_hidden() {
     review "$MARK" "$HEAD_SHA" "### $MARK"
-    jq -c ". + [{user: {login: \"$BOT[bot]\"}, commit_id: \"$HEAD_SHA\", body: \"### ok\"}]" \
+    jq -c ". + [{user: {login: \"${BOT}[bot]\"}, commit_id: \"$HEAD_SHA\", body: \"### ok\"}]" \
         "$FIX/reviews.json" >"$FIX/r" && mv "$FIX/r" "$FIX/reviews.json"
     threads false "$(thread T1 false false "$(comment 10 "$MARK" "$MARK")")" \
         "$(thread T2 false false "$(comment 20 "$BOT" "real")" "$(comment 21 "$MARK" "$MARK")")" \

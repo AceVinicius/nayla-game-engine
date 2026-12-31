@@ -136,6 +136,7 @@ run_tests() {
 
 cmd_build() {
     local type="${1:-debug}"
+    # shellcheck disable=SC2015 # a failed echo counts as a failed build too
     build "$type" && echo "build $type: OK ($(built_backend "$type"))" \
         || { echo "build $type: FAILED"; exit 1; }
 }
@@ -194,6 +195,7 @@ cmd_check() {
             || { rmdir "$tree"; die "cannot check out $2"; }
         # EXIT also fires on interrupt: the worktree never outlives the command.
         local q; q="$(printf %q "$tree")"
+        # shellcheck disable=SC2064 # expand now: the locals are gone when EXIT fires
         trap "git -C $(printf %q "$PROJECT_DIR") worktree remove --force $q 2>/dev/null \
             || echo \"warning: could not remove worktree \"$q >&2" EXIT
         echo "ref $2 @ $(git -C "$tree" rev-parse --short HEAD)"
@@ -226,8 +228,10 @@ cmd_prove() {
     local file="$1" inject="$2" regex="$3" type=debug
     [ -f "$file" ] || [ ! -e "$file" ] || die "not a regular file: $file"
     local existed=1 backup out
+    # shellcheck disable=SC2015 # die is meant for either mktemp failing
     backup="$(mktemp)" && out="$(mktemp)" || die "cannot create temp files; nothing was changed"
     if [ -f "$file" ]; then
+        # shellcheck disable=SC2015 # die is meant for cp or cmp failing
         cp "$file" "$backup" && cmp -s "$file" "$backup" || die "backup of $file failed; nothing was changed"
     else
         existed=0
@@ -277,6 +281,7 @@ cmd_prove() {
 
 # gh prints "hint:" blocks on some calls; drop them so they never reach context.
 # Exit status is gh's: grep -v finding nothing to print is not a failure.
+# shellcheck disable=SC2016 # backticks in the pattern are literal
 gh_q() { gh "$@" 2>/dev/null | { grep -vE '^(hint: if you need to wait|    gh event listen|  - (It prints the first event|Add `--timeout`|Events carry no details|It misses changes|See `gh event listen|Event subscriptions are in preview))' || true; }; }
 
 # Trust: the repository is public. Only the owner (from REPO) is trusted for
@@ -377,7 +382,7 @@ pr_wait_run() {
     copilot_reviews() {
         local out
         out="$(gh_q api --paginate "repos/$REPO/pulls/$pr/reviews" \
-            -q "$JQ_TRUST[.[]|select(.user.login|copilot)]|length")" || return 1
+            -q "${JQ_TRUST}[.[]|select(.user.login|copilot)]|length")" || return 1
         printf '%s' "$out" | awk '{s += $1} END {if (NR) print s}'
     }
     # Pending Copilot requests: a count, or nothing if the query failed. GraphQL,
@@ -444,7 +449,7 @@ pr_wait_run() {
     # is unknown, never zero.
     local skipped
     if skipped="$(gh_q api --paginate "repos/$REPO/pulls/$pr/reviews" \
-            -q "$JQ_TRUST[.[]|select(.commit_id == \"$head\" and (.user.login|trusted|not))]|length")"
+            -q "${JQ_TRUST}[.[]|select(.commit_id == \"$head\" and (.user.login|trusted|not))]|length")"
     then
         skipped="$(printf '%s\n' "$skipped" | awk '{s += $1} END {print s + 0}')"
         [ "$skipped" -eq 0 ] || echo "skipped $skipped review(s) by untrusted authors"
@@ -576,6 +581,7 @@ gate_class() {
     case ",$labels," in *,owner-review,*) reason "PR is labelled owner-review" ;; esac
     # The owner speaking on the PR holds it. Agents only reply inside threads.
     [ "$said" = 0 ] || reason "the owner commented on the PR"
+    # shellcheck disable=SC2016 # jq variables, not shell
     info="$(threads_q "$pr" '"\($t.pageInfo.hasNextPage == false) \([$t.nodes[]
         | select((.isResolved | not) and (.comments.pageInfo.hasNextPage != false
             or any(.comments.nodes[]; (.author.login | owner) and .state != "PENDING")))] | length)"')" \
@@ -866,6 +872,7 @@ unclaimed() { claim_read "$1"; [ "$HOLDER" = free ] || [ "$HOLDER" = dead ]; }
 # deps: issue numbers under "## Dependencies", or "?" if that section is missing
 # or has a line that is neither "None" nor a list item starting with "#N"
 # (rules/tasks.md says what a "None" line may hold).
+# shellcheck disable=SC2016 # a jq program, not shell
 READY_JQ='def refs: [scan("#([0-9]+)") | .[0] | tonumber | tostring];
 def none: test("^([-*+] +)?none *($|[.(])"; "i")
     and (test("(blocked|except|depends|after|requires|needs|until).*#[0-9]"; "i") | not);
