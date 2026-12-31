@@ -43,7 +43,13 @@ case "$1 $2" in
                 if [ -e "$FIX/issues-outage" ]; then rm "${FIX:?}/issues-outage"; echo "HTTP 502" >&2; exit 1; fi
                 reply '[.issues[] | select(.state == "OPEN")]' ;;
         esac ;;
-    "issue view") reply --argjson n "$3" '.issues[] | select(.number == $n)' ;;
+    "issue view")
+        # issue-view-fails: every read fails. issue-view-bad: the numbers of the reads that do.
+        echo >>"$FIX/issue-views"
+        if [ -e "$FIX/issue-view-fails" ] || grep -qx "$(grep -c '' "$FIX/issue-views")" "$FIX/issue-view-bad" 2>/dev/null; then
+            echo "HTTP 502" >&2; exit 1
+        fi
+        reply --argjson n "$3" '.issues[] | select(.number == $n)' ;;
     "pr list")
         # One failed query once the file $FIX/outage exists and a PR is the owner's.
         if [ -e "$FIX/outage" ] && grep -q '^wait ' "$FIX/events" && [ "$(grep -c '^pr view' "$FIX/log")" -ge 2 ]; then
@@ -382,6 +388,47 @@ failed_query_after_a_session_is_not_an_empty_list() {
     queue
     is 1 && { grep -q 'issue 1: cannot list issues' "$FIX/out" || fail "no message"; }
 }
+# Unapproved proposals are no work for the queue, and no reason to fail.
+proposed_issues_are_left_to_the_owner() {
+    world "$1" 1:None 2:None
+    edit '(.issues[] | .labels) = [{name: "proposed"}]'
+    queue; wait $!; RC=$?
+    is 0 || return 1
+    did_not '^start' && { grep -q 'no open issues' "$FIX/out" || fail "proposed issues counted"; }
+}
+# held <world> <how the PR would need a session> <why it gets none>
+held() {
+    world "$1" 1:None
+    open_pr 1
+    case "$2" in
+        conflict) edit '(.prs[0]).mergeStateStatus = "DIRTY"' ;;
+        checks) : >"$FIX/fail.101" ;;
+    esac
+    case "$3" in
+        proposed) edit '(.issues[0]).labels = [{name: "proposed"}]' ;;
+        unknown) : >"$FIX/issue-view-fails" ;;
+    esac
+    queue
+    did_not '^start'
+}
+# parked: an unapproved PR waits for the owner, which is no failure.
+parked() { held "$1" "$2" proposed && is 0 && { grep -q 'PR 101 parked' "$FIX/out" || fail "no message"; }; }
+proposed_pr_with_a_conflict_is_parked() { parked "$1" conflict; }
+proposed_pr_with_failed_checks_is_parked() { parked "$1" checks; }
+unknown_labels_start_no_session() {
+    held "$1" conflict unknown && is 1 &&
+        { grep -q 'PR 101 needs you: cannot read the labels of issue 1' "$FIX/out" || fail "no message"; }
+}
+# Two sessions, each after four unreadable answers: only reads in a row count.
+unknown_labels_count_only_in_a_row() {
+    world "$1" 1:None
+    open_pr 1
+    edit '(.prs[0]).mergeStateStatus = "DIRTY"'
+    : >"$FIX/fail.101"
+    printf '%s\n' 1 2 3 4 6 7 8 9 >"$FIX/issue-view-bad"
+    queue
+    is 0 && count 2 '^start pr 101' && did '^queue merged 101'
+}
 claimed_last_goal_closes_without_a_problem() {
     goal_world "$1"
     queue
@@ -453,7 +500,7 @@ interrupt_stops_every_session() {
 }
 
 status=0
-for t in $(declare -F | awk '{print $3}' | grep -E '^(a|parallel|serial|owner|conflict|failed|claimed|max|refused|usage|interrupt|unknown|unusable)_'); do
+for t in $(declare -F | awk '{print $3}' | grep -E '^(a|parallel|serial|owner|conflict|failed|claimed|max|proposed|refused|usage|interrupt|unknown|unusable)_'); do
     if ("$t" "$t"); then echo "ok   $t"; else echo "FAILED $t"; status=1; fi
 done
 exit $status

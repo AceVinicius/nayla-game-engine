@@ -55,7 +55,7 @@ An older issue without proofs is not sent back: the implementer derives them (`r
 ## Auto-merge
 
 `tools/factory gate` decides, not an agent; `tools/queue` merges. A PR is auto only when all hold:
-- the owner's `task/NNN-*` PR to `main`, neither it nor its issue labelled `owner-review`, at least one criterion, each with a `Proof:`;
+- the owner's `task/NNN-*` PR to `main`, neither it nor its issue labelled `owner-review`, its issue not labelled `proposed`, at least one criterion, each with a `Proof:`;
 - no comment or review text by the owner on the PR, and no unresolved thread the owner wrote in (so commenting holds a PR);
 - only these paths: `src/` (public headers included), `main.c`, `README.md`, `tests/{unit,contract,integration,platform}/`;
 - in `src/**/CMakeLists.txt`, only lines holding a source file name and no `)` or `..` change; in tests, lines are only added, and in their `CMakeLists.txt` only one-line `add_executable`, `add_test`, `target_link_libraries` (a `test_*` target to engine libraries), `nayla_target_warnings`, source names and comments;
@@ -64,6 +64,10 @@ An older issue without proofs is not sent back: the implementer derives them (`r
 - a second review said `READY` on the head commit (`tools/factory attest`).
 
 So specs, ADRs, build, CI, gates, tools, agent config and architecture tests are always the owner's.
+
+## Audits
+
+`tools/audit <role>` runs a scheduled agent (`.claude/skills/audit-<role>/`; today `qa`) that files its findings with `tools/factory propose`, labelled `proposed`, at most 3 open at once. **`proposed` means not approved**: the owner approves by removing the label (or rejects by closing the issue). Until then `ready` and `tools/queue` skip it and `gate` keeps its PR for the owner. An agent never removes the label or starts such an issue on its own.
 
 ## Goals
 
