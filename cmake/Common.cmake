@@ -23,8 +23,9 @@ endif()
 
 # Warning flags for `target`, chosen per compiler by generator expression, so
 # every target gets the same set. Usage: nayla_target_warnings(target [PEDANTIC_ERRORS])
-# GCC, Clang and AppleClang: -Wall -Wextra -Wpedantic, plus -pedantic-errors with
-# PEDANTIC_ERRORS. MSVC: /W4. Warnings-as-errors is not set here; it comes from
+# GCC, Clang and AppleClang: -Wall -Wextra -Wpedantic and the strict set below,
+# plus -pedantic-errors with PEDANTIC_ERRORS. -Werror=format-security is an error
+# even without warnings-as-errors. MSVC: /W4. Warnings-as-errors is not set here; it comes from
 # CMAKE_COMPILE_WARNING_AS_ERROR. Each source language (C, Objective-C) gets its
 # own branch because a $<COMPILE_LANG_AND_ID> genex matches only one language.
 # MSVC has no counterpart to -pedantic-errors (C_STANDARD already selects the
@@ -32,7 +33,9 @@ endif()
 # UTF-8, and without it MSVC reads them in the machine's code page.
 function(nayla_target_warnings target)
   cmake_parse_arguments(PARSE_ARGV 1 _w "PEDANTIC_ERRORS" "" "")
-  set(_gnu_flags -Wall -Wextra -Wpedantic)
+  set(_gnu_flags -Wall -Wextra -Wpedantic
+    -Wconversion -Wsign-conversion -Wshadow -Wstrict-prototypes -Wmissing-prototypes
+    -Wformat=2 -Wvla -Wundef -Wimplicit-fallthrough -Werror=format-security)
   if(_w_PEDANTIC_ERRORS)
     list(APPEND _gnu_flags -pedantic-errors)
   endif()
