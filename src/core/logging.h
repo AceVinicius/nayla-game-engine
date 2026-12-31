@@ -285,7 +285,7 @@ void engine_log_write_v(const EngineLogger *logger,
                         const char *file,
                         uint32_t line,
                         const char *format,
-                        va_list args);
+                        va_list args) ENGINE_PRINTF_FORMAT(6, 0);
 
 /* Flush all registered sinks.
  * CORE-LOG-083: calls flush on each sink that has one, in order.
