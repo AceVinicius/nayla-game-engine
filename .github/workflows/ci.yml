@@ -10,6 +10,10 @@ concurrency:
 env:
   CMAKE_VERSION: "4.5.1"
   NINJA_VERSION: "1.13.2"
+  # The digest is the linux_amd64 line of the release's checksums file:
+  # https://github.com/rhysd/actionlint/releases/tag/v1.7.12
+  ACTIONLINT_VERSION: "1.7.12"
+  ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
 
 jobs:
   # PRs changing only docs/, .claude/ or *.md skip the build jobs, unless a
@@ -37,6 +41,23 @@ jobs:
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
+  # shellcheck and actionlint (tools/ci/lint.sh). No `needs: changes`: shell
+  # scripts and workflows are linted on every PR, and `ci-ok` requires success.
+  # shellcheck is the runner image's.
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Lint shell scripts and workflows
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL -o "$archive" "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "$ACTIONLINT_SHA256  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          tools/ci/lint.sh "$RUNNER_TEMP/actionlint"
+
   # One job per build type, not a matrix: a matrix has one result for all its
   # entries, and `ci-ok` needs one per build. The steps are shared by YAML anchor.
   ubuntu-debug:
@@ -51,7 +72,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # The project requires a recent CMake (see CMakeLists.txt).
-      - name: Install CMake and Ninja
+      - &install_cmake
+        name: Install CMake and Ninja
         run: |
           python3 -m venv "$RUNNER_TEMP/tools"
           "$RUNNER_TEMP/tools/bin/pip" install "cmake==$CMAKE_VERSION" "ninja==$NINJA_VERSION"
@@ -64,7 +86,8 @@ jobs:
       # GTK plugin, which libdecor-0-0 only recommends, out of the Debug and Release jobs.
       # libvulkan-dev builds the Vulkan backend (ADR-013); the driver and the
       # validation layer are for the tests.
-      - name: Install Linux backend dependencies
+      - &linux_deps
+        name: Install Linux backend dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libx11-dev libwayland-dev libwayland-bin wayland-protocols libdecor-0-dev xvfb x11-utils weston libdecor-0-plugin-1-cairo libdecor-0-plugin-1-gtk- libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers
@@ -72,10 +95,12 @@ jobs:
       # Display servers (ADR-012 Decision 5, PLATFORM-101): window conformance
       # needs them, so both run and no job declares a headless host. Tests start
       # only after the X display answers and the Wayland socket exists.
-      - name: Start Xvfb
+      - &start_xvfb
+        name: Start Xvfb
         run: tools/ci/start-display.sh
 
-      - name: Start Weston
+      - &start_weston
+        name: Start Weston
         run: tools/ci/start-weston.sh
 
       # Warnings are errors: the project's bar is zero warnings.
@@ -171,6 +196,37 @@ jobs:
       - name: clang-tidy
         run: tools/ci/clang-tidy.sh build
 
+  # Report only, no threshold: line and branch totals in the job summary. gcov is
+  # the runner's, matching its GCC. Same display servers as ubuntu-debug, plus one
+  # x11 window run so both Linux window paths are counted.
+  coverage:
+    name: coverage (ubuntu)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *install_cmake
+      - *linux_deps
+      - *start_xvfb
+      - *start_weston
+
+      - name: Build with coverage
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS=--coverage
+          cmake --build build
+
+      - name: Test
+        run: |
+          ctest --test-dir build --output-on-failure
+          NAYLA_LINUX_WINDOW_SYSTEM=x11 tools/ci/window-conformance.sh build X11
+
+      - name: Summarize
+        run: |
+          tools/ci/coverage.py build > "$RUNNER_TEMP/coverage.md"
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/coverage.md"
+
   # One runner for the three builds, through tools/factory so the flags (C and
   # OBJC) cannot drift from the local gate. The shell stops at the first failure.
   # No headless declaration (PLATFORM-101).
@@ -257,7 +313,7 @@ jobs:
   # passed to the script (architecture/ci_ok). `always()`, because a skipped job
   # would pass as a required check.
   ci-ok:
-    needs: [changes, ubuntu-debug, ubuntu-release, sanitizers, macos, windows]
+    needs: [changes, lint, ubuntu-debug, ubuntu-release, sanitizers, coverage, macos, windows]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -268,9 +324,11 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           CODE: ${{ needs.changes.outputs.code }}
+          LINT: ${{ needs.lint.result }}
           UBUNTU_DEBUG: ${{ needs.ubuntu-debug.result }}
           UBUNTU_RELEASE: ${{ needs.ubuntu-release.result }}
           SANITIZERS: ${{ needs.sanitizers.result }}
+          COVERAGE: ${{ needs.coverage.result }}
           MACOS: ${{ needs.macos.result }}
           WINDOWS: ${{ needs.windows.result }}
-        run: tools/ci/ci-ok.sh "$CHANGES" "$CODE" "$UBUNTU_DEBUG" "$UBUNTU_RELEASE" "$SANITIZERS" "$MACOS" "$WINDOWS"
+        run: tools/ci/ci-ok.sh "$CHANGES" "$CODE" "$LINT" "$UBUNTU_DEBUG" "$UBUNTU_RELEASE" "$SANITIZERS" "$COVERAGE" "$MACOS" "$WINDOWS"
