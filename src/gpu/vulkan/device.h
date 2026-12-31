@@ -18,6 +18,9 @@ struct GpuDevice {
     VkDevice vk;
     GpuQueue queue;
     GpuCapabilities capabilities;
+    VkPhysicalDeviceMemoryProperties memory;
+    uint32_t max_allocations, allocation_count; /* the driver's limit on live VkDeviceMemory */
+    uint32_t child_count;                       /* live children (GPU-014) */
     bool lost; /* GPU-016: sticky, set only by gpu_vk_device_set_lost */
 };
 
@@ -25,5 +28,9 @@ struct GpuDevice {
  * point that returns EngineResult checks `lost` after its argument and state
  * checks. */
 void gpu_vk_device_set_lost(GpuDevice *device, VkResult reason);
+
+/* GPU-012: logs the queued driver messages; every call on a device or its
+ * children does. */
+void gpu_vk_device_flush_messages(const GpuDevice *device);
 
 #endif

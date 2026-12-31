@@ -1,0 +1,299 @@
+/* Buffers, render-target textures and their device memory (GPU-040, GPU-041,
+ * GPU-045). */
+
+#include <string.h>
+
+#include "src/gpu/args.h"
+#include "src/gpu/vulkan/convert.h"
+#include "src/gpu/vulkan/device.h"
+#include "src/gpu/vulkan/instance.h"
+#include "src/gpu/vulkan/resource.h"
+#include "src/gpu/vulkan/select.h"
+
+/* A failed driver call after the device exists (GPU-011, GPU-016). */
+static EngineResult fail(GpuDevice *device, const char *what, VkResult driver) {
+    if (driver == VK_ERROR_DEVICE_LOST) {
+        gpu_vk_device_set_lost(device, driver);
+    } else {
+        ENGINE_LOG_ERROR(device->instance->logger, "Gpu", "%s failed: %s (%d)", what, gpu_vk_result_name(driver),
+                         (int)driver);
+    }
+    (void)what;
+    return gpu_vk_driver_result(driver);
+}
+
+/* The one allocation of a resource. *out_flags: of the memory type used. */
+static EngineResult allocate(GpuDevice *device, const VkMemoryRequirements *requirements,
+                             VkMemoryPropertyFlags required, VkMemoryPropertyFlags preferred, VkDeviceMemory *out,
+                             VkMemoryPropertyFlags *out_flags) {
+    const uint32_t type =
+        gpu_vk_memory_type(&device->memory, requirements->memoryTypeBits, required, preferred);
+    if (type == GPU_VK_NO_MEMORY_TYPE) {
+        ENGINE_LOG_ERROR(device->instance->logger, "Gpu", "no memory type fits (bits 0x%x, flags 0x%x)",
+                         (unsigned)requirements->memoryTypeBits, (unsigned)required);
+        return ENGINE_RESULT_NOT_SUPPORTED;
+    }
+    /* Both are limits that the driver must not be asked to exceed:
+     * VUID-vkAllocateMemory-pAllocateInfo-01713 and -maxMemoryAllocationCount-04101. */
+    const uint32_t heap = device->memory.memoryTypes[type].heapIndex;
+    if (requirements->size > device->memory.memoryHeaps[heap].size ||
+        device->allocation_count >= device->max_allocations) {
+        return ENGINE_RESULT_OUT_OF_MEMORY;
+    }
+    const VkMemoryAllocateInfo info = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                                       .allocationSize = requirements->size,
+                                       .memoryTypeIndex = type};
+    const VkResult driver = vkAllocateMemory(device->vk, &info, NULL, out);
+    if (driver != VK_SUCCESS) {
+        *out = VK_NULL_HANDLE;
+        return fail(device, "vkAllocateMemory", driver);
+    }
+    device->allocation_count++;
+    *out_flags = device->memory.memoryTypes[type].propertyFlags;
+    return ENGINE_RESULT_SUCCESS;
+}
+
+static void release_memory(GpuDevice *device, VkDeviceMemory memory) {
+    if (memory != VK_NULL_HANDLE) {
+        vkFreeMemory(device->vk, memory, NULL); /* unmaps too */
+        device->allocation_count--;
+    }
+}
+
+/* Also what releases a partly built buffer: a null handle is ignored. */
+static void release_buffer(GpuBuffer *buffer) {
+    vkDestroyBuffer(buffer->device->vk, buffer->vk, NULL);
+    release_memory(buffer->device, buffer->memory);
+    engine_free(buffer->allocator, buffer);
+}
+
+static EngineResult build_buffer(GpuBuffer *buffer) {
+    GpuDevice *device = buffer->device;
+    const VkBufferCreateInfo info = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                                     .size = buffer->size,
+                                     .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                     .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+    VkResult driver = vkCreateBuffer(device->vk, &info, NULL, &buffer->vk);
+    if (driver != VK_SUCCESS) {
+        buffer->vk = VK_NULL_HANDLE;
+        return fail(device, "vkCreateBuffer", driver);
+    }
+    VkMemoryRequirements requirements;
+    vkGetBufferMemoryRequirements(device->vk, buffer->vk, &requirements);
+    VkMemoryPropertyFlags flags = 0;
+    /* Cached: the CPU reads it. */
+    const EngineResult result =
+        allocate(device, &requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+                 VK_MEMORY_PROPERTY_HOST_CACHED_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &buffer->memory, &flags);
+    if (result != ENGINE_RESULT_SUCCESS) {
+        return result;
+    }
+    buffer->coherent = (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+    driver = vkBindBufferMemory(device->vk, buffer->vk, buffer->memory, 0);
+    return driver == VK_SUCCESS ? ENGINE_RESULT_SUCCESS : fail(device, "vkBindBufferMemory", driver);
+}
+
+EngineResult gpu_buffer_create(GpuBuffer **out, GpuDevice *device, const EngineAllocator *allocator, const GpuBufferDesc *desc) {
+    GPU_RESET(out, NULL);
+    if (device) {
+        gpu_vk_device_flush_messages(device);
+    }
+    /* The one pair of part 1 (GPU-040). */
+    if (!out || !device || !gpu_allocator_is_usable(allocator) || !desc || desc->size == 0 ||
+        desc->usage != GPU_BUFFER_USAGE_COPY_DESTINATION || desc->memory != GPU_MEMORY_READBACK) {
+        return ENGINE_RESULT_INVALID_ARGUMENT;
+    }
+    if (device->lost || desc->size > device->capabilities.max_buffer_size) {
+        return ENGINE_RESULT_NOT_SUPPORTED;
+    }
+    GpuBuffer *buffer = engine_alloc(allocator, sizeof *buffer, ENGINE_ALLOCATOR_DEFAULT_ALIGNMENT);
+    if (!buffer) {
+        return ENGINE_RESULT_OUT_OF_MEMORY;
+    }
+    memset(buffer, 0, sizeof *buffer);
+    buffer->allocator = allocator;
+    buffer->device = device;
+    buffer->size = desc->size;
+
+    const EngineResult result = build_buffer(buffer);
+    if (result != ENGINE_RESULT_SUCCESS) {
+        release_buffer(buffer);
+        gpu_vk_device_flush_messages(device);
+        return result;
+    }
+    gpu_vk_device_flush_messages(device);
+    device->child_count++;
+    *out = buffer;
+    return ENGINE_RESULT_SUCCESS;
+}
+
+void gpu_buffer_destroy(GpuBuffer *buffer) {
+    if (!buffer) {
+        return;
+    }
+    GpuDevice *device = buffer->device;
+    release_buffer(buffer);
+    device->child_count--;
+    gpu_vk_device_flush_messages(device);
+}
+
+/* The whole allocation, so no range has to meet nonCoherentAtomSize. */
+static VkMappedMemoryRange whole_range(const GpuBuffer *buffer) {
+    return (VkMappedMemoryRange){
+        .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, .memory = buffer->memory, .size = VK_WHOLE_SIZE};
+}
+
+static EngineResult map_memory(GpuBuffer *buffer, void **out) {
+    GpuDevice *device = buffer->device;
+    VkResult driver = vkMapMemory(device->vk, buffer->memory, 0, VK_WHOLE_SIZE, 0, out);
+    if (driver != VK_SUCCESS) {
+        return fail(device, "vkMapMemory", driver);
+    }
+    if (!buffer->coherent) {
+        const VkMappedMemoryRange range = whole_range(buffer);
+        driver = vkInvalidateMappedMemoryRanges(device->vk, 1, &range);
+        if (driver != VK_SUCCESS) {
+            vkUnmapMemory(device->vk, buffer->memory);
+            return fail(device, "vkInvalidateMappedMemoryRanges", driver);
+        }
+    }
+    return ENGINE_RESULT_SUCCESS;
+}
+
+EngineResult gpu_buffer_map(GpuBuffer *buffer, uint64_t offset, uint64_t size, uint8_t **out) {
+    GPU_RESET(out, NULL);
+    if (buffer) {
+        gpu_vk_device_flush_messages(buffer->device);
+    }
+    /* GPU-041: never computed as a sum. */
+    if (!buffer || !out || size == 0 || offset > buffer->size || size > buffer->size - offset) {
+        return ENGINE_RESULT_INVALID_ARGUMENT;
+    }
+    if (buffer->mapped) {
+        return ENGINE_RESULT_INVALID_STATE;
+    }
+    if (buffer->device->lost) {
+        return ENGINE_RESULT_NOT_SUPPORTED;
+    }
+#if SIZE_MAX < UINT64_MAX
+    if (size > SIZE_MAX || offset > SIZE_MAX) {
+        return ENGINE_RESULT_NOT_SUPPORTED;
+    }
+#endif
+    void *memory = NULL;
+    const EngineResult result = map_memory(buffer, &memory);
+    gpu_vk_device_flush_messages(buffer->device);
+    if (result != ENGINE_RESULT_SUCCESS) {
+        return result;
+    }
+    buffer->mapped = true;
+    *out = (uint8_t *)memory + (size_t)offset;
+    return ENGINE_RESULT_SUCCESS;
+}
+
+void gpu_buffer_unmap(GpuBuffer *buffer) {
+    if (!buffer) {
+        return;
+    }
+    GpuDevice *device = buffer->device;
+    if (buffer->mapped) {
+        /* Unmapping does not flush (GPU-062). Nothing to keep on a lost device. */
+        if (!buffer->coherent && !device->lost) {
+            const VkMappedMemoryRange range = whole_range(buffer);
+            const VkResult driver = vkFlushMappedMemoryRanges(device->vk, 1, &range);
+            if (driver != VK_SUCCESS) {
+                (void)fail(device, "vkFlushMappedMemoryRanges", driver); /* unmap returns nothing */
+            }
+        }
+        vkUnmapMemory(device->vk, buffer->memory);
+        buffer->mapped = false;
+    }
+    gpu_vk_device_flush_messages(device);
+}
+
+static void release_texture(GpuTexture *texture) {
+    vkDestroyImage(texture->device->vk, texture->vk, NULL);
+    release_memory(texture->device, texture->memory);
+    engine_free(texture->allocator, texture);
+}
+
+static EngineResult build_texture(GpuTexture *texture) {
+    GpuDevice *device = texture->device;
+    const GpuTextureDesc *desc = &texture->desc;
+    const VkImageCreateInfo info = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = VK_IMAGE_TYPE_2D,
+        .format = desc->format == GPU_FORMAT_RGBA8_UNORM ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B8G8R8A8_UNORM,
+        .extent = {desc->width, desc->height, 1},
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                 ((desc->usage & GPU_TEXTURE_USAGE_COPY_SOURCE) ? (VkImageUsageFlags)VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                                                                 : 0u),
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    VkResult driver = vkCreateImage(device->vk, &info, NULL, &texture->vk);
+    if (driver != VK_SUCCESS) {
+        texture->vk = VK_NULL_HANDLE;
+        return fail(device, "vkCreateImage", driver);
+    }
+    VkMemoryRequirements requirements;
+    vkGetImageMemoryRequirements(device->vk, texture->vk, &requirements);
+    VkMemoryPropertyFlags flags = 0;
+    const EngineResult result = allocate(device, &requirements, 0, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                                         &texture->memory, &flags);
+    if (result != ENGINE_RESULT_SUCCESS) {
+        return result;
+    }
+    driver = vkBindImageMemory(device->vk, texture->vk, texture->memory, 0);
+    return driver == VK_SUCCESS ? ENGINE_RESULT_SUCCESS : fail(device, "vkBindImageMemory", driver);
+}
+
+EngineResult gpu_texture_create(GpuTexture **out, GpuDevice *device, const EngineAllocator *allocator, const GpuTextureDesc *desc) {
+    GPU_RESET(out, NULL);
+    if (device) {
+        gpu_vk_device_flush_messages(device);
+    }
+    const uint32_t usages = GPU_TEXTURE_USAGE_RENDER_TARGET | GPU_TEXTURE_USAGE_COPY_SOURCE;
+    if (!out || !device || !gpu_allocator_is_usable(allocator) || !desc || desc->width == 0 || desc->height == 0 ||
+        (desc->format != GPU_FORMAT_RGBA8_UNORM && desc->format != GPU_FORMAT_BGRA8_UNORM) ||
+        !(desc->usage & GPU_TEXTURE_USAGE_RENDER_TARGET) || (desc->usage & ~usages) != 0) {
+        return ENGINE_RESULT_INVALID_ARGUMENT;
+    }
+    const uint32_t max = device->capabilities.max_texture_dimension_2d;
+    if (device->lost || desc->width > max || desc->height > max) {
+        return ENGINE_RESULT_NOT_SUPPORTED;
+    }
+    GpuTexture *texture = engine_alloc(allocator, sizeof *texture, ENGINE_ALLOCATOR_DEFAULT_ALIGNMENT);
+    if (!texture) {
+        return ENGINE_RESULT_OUT_OF_MEMORY;
+    }
+    memset(texture, 0, sizeof *texture);
+    texture->allocator = allocator;
+    texture->device = device;
+    texture->desc = *desc;
+
+    const EngineResult result = build_texture(texture);
+    if (result != ENGINE_RESULT_SUCCESS) {
+        release_texture(texture);
+        gpu_vk_device_flush_messages(device);
+        return result;
+    }
+    gpu_vk_device_flush_messages(device);
+    device->child_count++;
+    *out = texture;
+    return ENGINE_RESULT_SUCCESS;
+}
+
+void gpu_texture_destroy(GpuTexture *texture) {
+    if (!texture) {
+        return;
+    }
+    GpuDevice *device = texture->device;
+    release_texture(texture);
+    device->child_count--;
+    gpu_vk_device_flush_messages(device);
+}

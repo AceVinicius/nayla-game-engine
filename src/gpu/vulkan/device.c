@@ -13,7 +13,7 @@
  * https://github.com/KhronosGroup/Vulkan-Docs/blob/v1.4.341/chapters/devsandqueues.adoc */
 #define PORTABILITY_SUBSET "VK_KHR_portability_subset"
 
-static void flush_messages(const GpuDevice *device) {
+void gpu_vk_device_flush_messages(const GpuDevice *device) {
     gpu_vk_messages_flush(&device->instance->messages, device->instance->logger);
 }
 
@@ -165,12 +165,16 @@ EngineResult gpu_device_create(GpuDevice **out, GpuAdapter *adapter, const Engin
 
     bool present = false;
     const EngineResult result = create_vk_device(device, adapter, family, &present);
-    flush_messages(device);
+    gpu_vk_device_flush_messages(device);
     if (result != ENGINE_RESULT_SUCCESS) {
         engine_free(allocator, device);
         return result;
     }
     device->capabilities = gpu_vk_capabilities(&record, present);
+    VkPhysicalDeviceProperties properties;
+    vkGetPhysicalDeviceProperties(adapter->physical_device, &properties);
+    device->max_allocations = properties.limits.maxMemoryAllocationCount;
+    vkGetPhysicalDeviceMemoryProperties(adapter->physical_device, &device->memory);
     instance->device_count++;
     *out = device;
     return ENGINE_RESULT_SUCCESS;
@@ -180,7 +184,14 @@ void gpu_device_destroy(GpuDevice *device) {
     if (!device) {
         return;
     }
-    /* GPU-014. It returns on a lost device too (GPU-016). */
+    if (device->child_count != 0) {
+        /* GPU-014: leak rather than pull the device from under a child. */
+        gpu_vk_device_flush_messages(device);
+        ENGINE_LOG_ERROR(device->instance->logger, "Gpu", "device destroyed with %u live children; it is leaked",
+                         (unsigned)device->child_count);
+        return;
+    }
+    /* It returns on a lost device too (GPU-016). */
     const VkResult idle = vkDeviceWaitIdle(device->vk);
     if (idle == VK_ERROR_DEVICE_LOST) {
         gpu_vk_device_set_lost(device, idle);
@@ -189,7 +200,7 @@ void gpu_device_destroy(GpuDevice *device) {
                          gpu_vk_result_name(idle), (int)idle);
     }
     vkDestroyDevice(device->vk, NULL);
-    flush_messages(device);
+    gpu_vk_device_flush_messages(device);
     device->instance->device_count--;
     engine_free(device->allocator, device);
 }
@@ -197,7 +208,7 @@ void gpu_device_destroy(GpuDevice *device) {
 EngineResult gpu_device_get_capabilities(const GpuDevice *device, GpuCapabilities *out) {
     GPU_RESET(out, (GpuCapabilities){0});
     if (device) {
-        flush_messages(device);
+        gpu_vk_device_flush_messages(device);
     }
     if (!device || !out) {
         return ENGINE_RESULT_INVALID_ARGUMENT;
@@ -210,7 +221,7 @@ GpuQueue *gpu_device_get_queue(GpuDevice *device) {
     if (!device) {
         return NULL;
     }
-    flush_messages(device);
+    gpu_vk_device_flush_messages(device);
     return &device->queue;
 }
 
@@ -220,7 +231,7 @@ EngineResult gpu_queue_wait(GpuQueue *queue, uint64_t value, uint64_t timeout_ns
     (void)timeout_ns;
     GPU_RESET(out_reached, false);
     if (queue) {
-        flush_messages(queue->device);
+        gpu_vk_device_flush_messages(queue->device);
     }
     if (!queue || !out_reached || value != 0) {
         return ENGINE_RESULT_INVALID_ARGUMENT;
