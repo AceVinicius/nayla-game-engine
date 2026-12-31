@@ -1,39 +1,16 @@
-/* The entry points from gpu_device_create on: no SDK and no OS header. No
- * device can exist until a backend creates one, so apart from gpu_device_create
- * every function follows its NULL rule (GPU-014, GPU-015, GPU-032).
- * engine_gpu_none (ADR-013 Decision 3, GPU-026) is this file and instance.c;
- * engine_gpu_vulkan shares this file while its own are stubs. */
+/* The entry points that need a device, a surface or a swapchain: no SDK and no
+ * OS header. Without such an object every function follows its NULL rule
+ * (GPU-014, GPU-015). engine_gpu_none (ADR-013 Decision 3, GPU-026) is this
+ * file, device.c and instance.c; engine_gpu_vulkan shares this file while its
+ * own are stubs. */
 
 #include "src/gpu/args.h"
-
-EngineResult gpu_device_create(GpuDevice **out, GpuAdapter *adapter, const EngineAllocator *allocator) {
-    GPU_RESET(out, NULL);
-    if (!out || !adapter || !gpu_allocator_is_usable(allocator)) {
-        return ENGINE_RESULT_INVALID_ARGUMENT;
-    }
-    return ENGINE_RESULT_NOT_SUPPORTED;
-}
-
-void gpu_device_destroy(GpuDevice *device) {
-    (void)device;
-}
-
-EngineResult gpu_device_get_capabilities(const GpuDevice *device, GpuCapabilities *out) {
-    (void)device;
-    GPU_RESET(out, (GpuCapabilities){0});
-    return ENGINE_RESULT_INVALID_ARGUMENT;
-}
 
 EngineResult gpu_device_can_present(const GpuDevice *device, const GpuSurface *surface, bool *out) {
     (void)device;
     (void)surface;
     GPU_RESET(out, false);
     return ENGINE_RESULT_INVALID_ARGUMENT;
-}
-
-GpuQueue *gpu_device_get_queue(GpuDevice *device) {
-    (void)device;
-    return NULL;
 }
 
 EngineResult gpu_buffer_create(GpuBuffer **out, GpuDevice *device, const EngineAllocator *allocator, const GpuBufferDesc *desc) {
@@ -122,14 +99,6 @@ EngineResult gpu_queue_submit(GpuQueue *queue, GpuCommandBuffer *cmd, uint64_t *
     (void)queue;
     (void)cmd;
     GPU_RESET(out_value, 0);
-    return ENGINE_RESULT_INVALID_ARGUMENT;
-}
-
-EngineResult gpu_queue_wait(GpuQueue *queue, uint64_t value, uint64_t timeout_ns, bool *out_reached) {
-    (void)queue;
-    (void)value;
-    (void)timeout_ns;
-    GPU_RESET(out_reached, false);
     return ENGINE_RESULT_INVALID_ARGUMENT;
 }
 

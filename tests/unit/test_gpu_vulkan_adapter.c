@@ -199,6 +199,11 @@ static int create_results(void) {
     CHECK(gpu_vk_create_result(VK_ERROR_OUT_OF_DEVICE_MEMORY) == OOM, "device memory");
     CHECK(gpu_vk_create_result(VK_ERROR_INITIALIZATION_FAILED) == BAD, "initialization failed");
     CHECK(gpu_vk_create_result(VK_ERROR_LAYER_NOT_PRESENT) == BAD, "layer not present");
+    /* GPU-011: after the instance exists, a driver failure is NOT_SUPPORTED. */
+    CHECK(gpu_vk_driver_result(VK_ERROR_OUT_OF_HOST_MEMORY) == OOM, "driver, host memory");
+    CHECK(gpu_vk_driver_result(VK_ERROR_OUT_OF_DEVICE_MEMORY) == OOM, "driver, device memory");
+    CHECK(gpu_vk_driver_result(VK_ERROR_INITIALIZATION_FAILED) == ENGINE_RESULT_NOT_SUPPORTED, "driver, other");
+    CHECK(gpu_vk_driver_result(VK_ERROR_DEVICE_LOST) == ENGINE_RESULT_NOT_SUPPORTED, "driver, lost");
     CHECK(strcmp(gpu_vk_result_name(VK_ERROR_INCOMPATIBLE_DRIVER), "VK_ERROR_INCOMPATIBLE_DRIVER") == 0, "name");
     return 0;
 }

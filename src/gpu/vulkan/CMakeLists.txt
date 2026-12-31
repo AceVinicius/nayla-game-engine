@@ -8,7 +8,8 @@ if(NOT Vulkan_FOUND)
 endif()
 
 # gpu_none.c: the entry points not implemented here yet.
-add_library(engine_gpu_vulkan STATIC instance.c convert.c messages.c ../none/gpu_none.c)
+add_library(engine_gpu_vulkan STATIC instance.c device.c select.c convert.c messages.c
+  ../none/gpu_none.c)
 target_link_libraries(engine_gpu_vulkan
   PUBLIC engine_gpu_api engine_foundation
   PRIVATE Vulkan::Vulkan)
