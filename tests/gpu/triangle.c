@@ -7,8 +7,7 @@
 #include "tests/gpu/gpu_test.h"
 #include "tests/gpu/tracker.h"
 
-#include "tests/gpu/shaders/triangle.frag.spv.h"
-#include "tests/gpu/shaders/triangle.vert.spv.h"
+#include "tests/gpu/shaders/triangle_spv.h"
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 
@@ -441,7 +440,7 @@ static int layouts(const Rig *rig, GpuDevice *foreign) {
     CHECK(expect_pipeline(rig, &desc, ia) == 0, "no attributes");
 
     GpuShader *foreign_vertex = NULL;
-    CHECK_OK(create_shader(&foreign_vertex, foreign, triangle_vert_spv, sizeof triangle_vert_spv,
+    CHECK_OK(create_shader(&foreign_vertex, foreign, triangle_vert_spv, triangle_vert_spv_size,
                            GPU_SHADER_STAGE_VERTEX));
     const GpuGraphicsPipelineDesc good = pipeline_desc(rig, GPU_FORMAT_RGBA8_UNORM);
     GpuGraphicsPipelineDesc bad[9];
@@ -591,7 +590,7 @@ static int upload_memory(const Rig *rig) {
 
 /* GPU-014: a live shader or pipeline keeps the device. */
 static int parent_first(Rig *rig, GpuTestLog *log) {
-    CHECK_OK(create_shader(&rig->vertex, rig->device, triangle_vert_spv, sizeof triangle_vert_spv,
+    CHECK_OK(create_shader(&rig->vertex, rig->device, triangle_vert_spv, triangle_vert_spv_size,
                            GPU_SHADER_STAGE_VERTEX));
     for (int round = 0; round < 2; round++) {
         const uint32_t errors = log->errors;
@@ -601,9 +600,9 @@ static int parent_first(Rig *rig, GpuTestLog *log) {
         if (round == 0) {
             gpu_shader_destroy(rig->vertex);
             gpu_pipeline_destroy(rig->rgba);
-            CHECK_OK(create_shader(&rig->vertex, rig->device, triangle_vert_spv, sizeof triangle_vert_spv,
+            CHECK_OK(create_shader(&rig->vertex, rig->device, triangle_vert_spv, triangle_vert_spv_size,
                                    GPU_SHADER_STAGE_VERTEX));
-            CHECK_OK(create_shader(&rig->fragment, rig->device, triangle_frag_spv, sizeof triangle_frag_spv,
+            CHECK_OK(create_shader(&rig->fragment, rig->device, triangle_frag_spv, triangle_frag_spv_size,
                                    GPU_SHADER_STAGE_FRAGMENT));
             const GpuGraphicsPipelineDesc desc = pipeline_desc(rig, GPU_FORMAT_RGBA8_UNORM);
             CHECK_OK(gpu_graphics_pipeline_create(&rig->rgba, rig->device, engine_default_allocator(), &desc));
@@ -625,9 +624,9 @@ static int triangle(GpuAdapter *adapter, GpuTestLog *log) {
     CHECK_OK(gpu_device_get_capabilities(rig.device, &capabilities));
     CHECK(capabilities.flags & GPU_CAPABILITY_SHADER_SPIRV, "flags 0x%x", (unsigned)capabilities.flags);
 
-    CHECK_OK(create_shader(&rig.vertex, rig.device, triangle_vert_spv, sizeof triangle_vert_spv,
+    CHECK_OK(create_shader(&rig.vertex, rig.device, triangle_vert_spv, triangle_vert_spv_size,
                            GPU_SHADER_STAGE_VERTEX));
-    CHECK_OK(create_shader(&rig.fragment, rig.device, triangle_frag_spv, sizeof triangle_frag_spv,
+    CHECK_OK(create_shader(&rig.fragment, rig.device, triangle_frag_spv, triangle_frag_spv_size,
                            GPU_SHADER_STAGE_FRAGMENT));
     CHECK(malformed_words(&rig) == 0, "malformed shaders");
     CHECK(shader_arguments(&rig) == 0, "shader arguments");
@@ -648,9 +647,9 @@ static int triangle(GpuAdapter *adapter, GpuTestLog *log) {
     gpu_shader_destroy(rig.fragment);
     CHECK(drawing(&rig) == 0, "drawing");
 
-    CHECK_OK(create_shader(&rig.vertex, rig.device, triangle_vert_spv, sizeof triangle_vert_spv,
+    CHECK_OK(create_shader(&rig.vertex, rig.device, triangle_vert_spv, triangle_vert_spv_size,
                            GPU_SHADER_STAGE_VERTEX));
-    CHECK_OK(create_shader(&rig.fragment, rig.device, triangle_frag_spv, sizeof triangle_frag_spv,
+    CHECK_OK(create_shader(&rig.fragment, rig.device, triangle_frag_spv, triangle_frag_spv_size,
                            GPU_SHADER_STAGE_FRAGMENT));
     CHECK(wide_position(&rig) == 0, "wide position");
     CHECK(binding(&rig, foreign) == 0, "binding");

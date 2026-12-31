@@ -15,8 +15,6 @@ typedef enum {
     GPU_VK_COMMANDS_SUBMITTED,
 } GpuVkCommandState;
 
-/* One pool each. `prologue` carries the first layout transitions of new
- * textures and is submitted ahead of `vk`, so submitting allocates nothing. */
 /* What the current pass has bound (GPU-121 .. GPU-123). Copied, so no pointer
  * to a bound object is kept. */
 typedef struct {
@@ -25,6 +23,8 @@ typedef struct {
     uint64_t available;       /* bytes of the vertex buffer from its offset; 0: none */
 } GpuVkBindings;
 
+/* One pool each. `prologue` carries the first layout transitions of new
+ * textures and is submitted ahead of `vk`, so submitting allocates nothing. */
 struct GpuCommandBuffer {
     const EngineAllocator *allocator;
     GpuDevice *device;

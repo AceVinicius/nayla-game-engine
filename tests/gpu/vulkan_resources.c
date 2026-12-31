@@ -11,8 +11,7 @@
 #include "tests/gpu/gpu_test.h"
 #include "tests/gpu/tracker.h"
 
-#include "tests/gpu/shaders/triangle.frag.spv.h"
-#include "tests/gpu/shaders/triangle.vert.spv.h"
+#include "tests/gpu/shaders/triangle_spv.h"
 
 #define LAZY      VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT
 #define LOCAL     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
@@ -314,9 +313,9 @@ static int pipelines(GpuAdapter *adapter, GpuTestLog *log) {
     const EngineAllocator *allocator = engine_default_allocator();
     GpuDevice *device = NULL;
     CHECK_OK(gpu_device_create(&device, adapter, allocator));
-    const GpuShaderDesc vertex_desc = {(const uint8_t *)triangle_vert_spv, sizeof triangle_vert_spv,
+    const GpuShaderDesc vertex_desc = {(const uint8_t *)triangle_vert_spv, triangle_vert_spv_size,
                                        GPU_SHADER_FORMAT_SPIRV, GPU_SHADER_STAGE_VERTEX};
-    const GpuShaderDesc fragment_desc = {(const uint8_t *)triangle_frag_spv, sizeof triangle_frag_spv,
+    const GpuShaderDesc fragment_desc = {(const uint8_t *)triangle_frag_spv, triangle_frag_spv_size,
                                          GPU_SHADER_FORMAT_SPIRV, GPU_SHADER_STAGE_FRAGMENT};
     GpuShader *vertex = NULL, *fragment = NULL;
     CHECK_OK(gpu_shader_create(&vertex, device, allocator, &vertex_desc));
