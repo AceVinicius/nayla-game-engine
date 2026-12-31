@@ -40,6 +40,8 @@ Core (C code, no OS/GPU deps) ↔ Platform API ↔ OS Backends (Windows/Mac/Linu
 Renderer (GPU API only, no SDK types)
 ```
 
+This is the design. Of the graphics backends, only Vulkan has code so far, and it is incomplete (see [Status](#status)).
+
 See [docs/spec/architecture.md](docs/spec/architecture.md) for details.
 
 ## Core Invariants
@@ -76,18 +78,23 @@ nayla-game-engine/
 ├── cmake/ (CMake utilities)
 ├── src/
 │   ├── core/ (portable engine core)
-│   ├── platform/ (abstract Platform API + backends)
-│   └── gpu/ (abstract GPU API + backends)
+│   ├── platform/ (Platform API + win32, macos, linux backends)
+│   ├── gpu/ (GPU API + none, vulkan backends)
+│   └── renderer/ (renderer, above the GPU API)
 ├── tests/
-│   ├── unit/ (core unit tests)
+│   ├── unit/ (unit tests)
 │   ├── contract/ (API contract tests)
 │   ├── integration/ (subsystem integration tests)
-│   └── architecture/ (dependency/invariant checks)
+│   ├── platform/ (Platform API tests)
+│   ├── gpu/ (GPU API tests)
+│   └── architecture/ (dependency/invariant checks, tooling tests)
 ├── docs/
 │   ├── spec/ (specifications)
 │   └── adr/ (architecture decisions)
 ├── tools/
-│   └── factory (build/test CLI)
+│   ├── factory (build/test CLI)
+│   ├── queue (runs the ready issues)
+│   └── ci/ (CI scripts)
 └── .claude/ (Claude Code configuration)
 ```
 
@@ -95,9 +102,13 @@ nayla-game-engine/
 
 ### Requirements
 
-- C17/C23 compiler (gcc, clang, or MSVC)
+- C compiler with C23 support (GCC, Clang or MSVC); on macOS also Objective-C
 - CMake 4.3+
-- Linux: the Vulkan development package (`libvulkan-dev`), or `-DNAYLA_GPU_BACKEND=none` to build without a GPU backend
+- Bash (on Windows, the one from Git for Windows)
+- Linux: `pkg-config`, `wayland-scanner`, and the development packages of X11 (1.7+), Wayland, `wayland-protocols` (1.31+) and libdecor (0.2.0+)
+- Vulkan backend (the default on Linux): the Vulkan development package (`libvulkan-dev`), or `-DNAYLA_GPU_BACKEND=none` to build without a GPU backend
+
+The CI [workflow](.github/workflows/ci.yml) lists the exact Ubuntu packages.
 
 ### Build Modes
 
@@ -107,7 +118,12 @@ tools/factory build debug
 
 # Release (optimized)
 tools/factory build release
+
+# Debug with ASan and UBSan
+tools/factory build sanitize
 ```
+
+`cmake --preset debug` and `cmake --preset release` configure the same directories. Both the presets and `tools/factory` treat warnings as errors.
 
 ### Output
 
@@ -116,7 +132,7 @@ Executable: `cmake-build-debug/nayla_game_engine` or `cmake-build-release/nayla_
 ## Testing
 
 ```bash
-# Unit tests (core functionality)
+# Unit tests
 tools/factory test unit
 
 # Contract tests (API contracts)
@@ -132,8 +148,12 @@ tools/factory test architecture
 tools/factory test all
 ```
 
+The tests in `tests/platform/` and `tests/gpu/` run under these same groups.
+
 ## Status
 
-Foundation (result, allocator, logging), core and renderer skeletons, and the Platform API are in place; the macOS, Linux and Win32 platform backends are implemented. The GPU API is in progress.
+- **Done**: foundation (result, allocator, logging), the Platform API and its macOS, Linux (Wayland and X11) and Win32 backends. The application opens a window and runs its event loop.
+- **Skeletons**: core and renderer.
+- **In progress**: the GPU API. The Vulkan backend has instance, device, buffers and textures; drawing and presenting are [planned](https://github.com/AceVinicius/nayla-game-engine/issues/100). There is no D3D12 or Metal code.
 
 Work is tracked in [GitHub issues](https://github.com/AceVinicius/nayla-game-engine/issues).
