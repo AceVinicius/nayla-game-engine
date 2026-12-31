@@ -1,0 +1,204 @@
+/* contract/gpu_commands_driver: what only forced driver results show about
+ * recording, submission and waiting: an unfinished submission, a timeout, failed
+ * calls and a lost device (GPU-016, GPU-050, GPU-060, GPU-061). */
+
+#include "src/gpu/vulkan/device.h"
+#include "tests/gpu/gpu_test.h"
+#include "tests/gpu/tracker.h"
+
+/* The backend's calls of these functions come here: the executable's definition
+ * wins over the loader's. Each forwards to the driver unless a result is forced. */
+static struct {
+    VkResult pool, begin, end, submit, wait; /* VK_SUCCESS: forward */
+    bool unfinished;                         /* the semaphore counter reads 0 */
+} calls;
+
+#define NEXT(device, name) ((PFN_##name)vkGetDeviceProcAddr(device, #name))
+
+static VkDevice current; /* for the calls that take no VkDevice */
+
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateCommandPool(VkDevice device, const VkCommandPoolCreateInfo *info,
+                                                   const VkAllocationCallbacks *allocator, VkCommandPool *pool) {
+    return calls.pool != VK_SUCCESS ? calls.pool : NEXT(device, vkCreateCommandPool)(device, info, allocator, pool);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkBeginCommandBuffer(VkCommandBuffer commands, const VkCommandBufferBeginInfo *info) {
+    return calls.begin != VK_SUCCESS ? calls.begin : NEXT(current, vkBeginCommandBuffer)(commands, info);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkEndCommandBuffer(VkCommandBuffer commands) {
+    return calls.end != VK_SUCCESS ? calls.end : NEXT(current, vkEndCommandBuffer)(commands);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(VkQueue queue, uint32_t count, const VkSubmitInfo2 *submits,
+                                              VkFence fence) {
+    return calls.submit != VK_SUCCESS ? calls.submit : NEXT(current, vkQueueSubmit2)(queue, count, submits, fence);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkWaitSemaphores(VkDevice device, const VkSemaphoreWaitInfo *info, uint64_t timeout) {
+    return calls.wait != VK_SUCCESS ? calls.wait : NEXT(device, vkWaitSemaphores)(device, info, timeout);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkGetSemaphoreCounterValue(VkDevice device, VkSemaphore semaphore, uint64_t *value) {
+    if (calls.unfinished) {
+        *value = 0;
+        return VK_SUCCESS;
+    }
+    return NEXT(device, vkGetSemaphoreCounterValue)(device, semaphore, value);
+}
+
+/* One ERROR per failed call, which is then expected. */
+static int logged_once(GpuTestLog *log, uint32_t errors) {
+    CHECK(log->errors == errors + GPU_TEST_ERROR_RECORDS, "%u errors logged", (unsigned)(log->errors - errors));
+    log->errors = errors;
+    return 0;
+}
+
+static int submit_fails(GpuQueue *queue, GpuCommandBuffer *cmd, EngineResult expected) {
+    uint64_t value = 7;
+    EXPECT(gpu_queue_submit(queue, cmd, &value), expected);
+    CHECK(value == 0, "value not reset");
+    return 0;
+}
+
+static int failures(GpuDevice *device, GpuTestLog *log) {
+    GpuQueue *queue = gpu_device_get_queue(device);
+    GpuCommandBuffer *cmd = POISON(GpuCommandBuffer);
+    Tracker tracker = {0};
+    EngineAllocator allocator = {tracked_alloc, tracked_free, &tracker};
+    uint32_t errors = log->errors;
+    calls.pool = VK_ERROR_OUT_OF_HOST_MEMORY;
+    EXPECT(gpu_command_buffer_create(&cmd, device, &allocator), ENGINE_RESULT_OUT_OF_MEMORY);
+    calls.pool = VK_SUCCESS;
+    CHECK(cmd == NULL && tracker.allocs == 1 && tracker.live_count == 0, "partial state is left");
+    CHECK(device->child_count == 0, "a child is counted");
+    CHECK(logged_once(log, errors) == 0, "pool");
+
+    /* A new texture, so the first submission carries its transition. */
+    const GpuTextureDesc desc = {8, 8, GPU_FORMAT_RGBA8_UNORM,
+                                 GPU_TEXTURE_USAGE_RENDER_TARGET | GPU_TEXTURE_USAGE_COPY_SOURCE};
+    GpuTexture *texture = NULL;
+    CHECK_OK(gpu_texture_create(&texture, device, engine_default_allocator(), &desc));
+    CHECK_OK(gpu_command_buffer_create(&cmd, device, engine_default_allocator()));
+
+    calls.begin = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    EXPECT(gpu_cmd_begin(cmd), ENGINE_RESULT_OUT_OF_MEMORY);
+    calls.begin = VK_SUCCESS;
+    CHECK(logged_once(log, errors) == 0, "begin");
+    EXPECT(gpu_cmd_end(cmd), ENGINE_RESULT_INVALID_STATE);
+
+    CHECK_OK(gpu_cmd_begin(cmd));
+    calls.end = VK_ERROR_OUT_OF_HOST_MEMORY;
+    EXPECT(gpu_cmd_end(cmd), ENGINE_RESULT_OUT_OF_MEMORY);
+    calls.end = VK_SUCCESS;
+    CHECK(logged_once(log, errors) == 0, "end");
+    CHECK(submit_fails(queue, cmd, ENGINE_RESULT_INVALID_STATE) == 0, "initial after a failed end");
+
+    CHECK_OK(gpu_cmd_begin(cmd));
+    CHECK_OK(gpu_cmd_transition_texture(cmd, texture, GPU_TEXTURE_STATE_RENDER_TARGET,
+                                        GPU_TEXTURE_STATE_COPY_SOURCE));
+    CHECK_OK(gpu_cmd_end(cmd));
+    calls.submit = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    CHECK(submit_fails(queue, cmd, ENGINE_RESULT_OUT_OF_MEMORY) == 0, "submit");
+    calls.submit = VK_SUCCESS;
+    CHECK(logged_once(log, errors) == 0, "submit");
+    /* Still ended, no value used, and the texture's first transition is kept:
+     * without it the layer reports the transition recorded above. */
+    uint64_t value = 0;
+    CHECK_OK(gpu_queue_submit(queue, cmd, &value));
+    CHECK(value == 1, "value %llu", (unsigned long long)value);
+
+    calls.unfinished = true;
+    EXPECT(gpu_cmd_begin(cmd), ENGINE_RESULT_INVALID_STATE);
+    calls.unfinished = false;
+    calls.wait = VK_TIMEOUT;
+    bool reached = true;
+    CHECK_OK(gpu_queue_wait(queue, value, 0, &reached));
+    CHECK(!reached, "a timeout reached the value");
+    calls.wait = VK_ERROR_OUT_OF_HOST_MEMORY;
+    reached = true;
+    EXPECT(gpu_queue_wait(queue, value, 0, &reached), ENGINE_RESULT_OUT_OF_MEMORY);
+    CHECK(!reached, "reached not reset");
+    calls.wait = VK_SUCCESS;
+    CHECK(logged_once(log, errors) == 0, "wait");
+    CHECK_OK(gpu_queue_wait(queue, value, UINT64_MAX, &reached));
+    CHECK(reached, "not reached");
+    CHECK_OK(gpu_cmd_begin(cmd));
+    CHECK_OK(gpu_cmd_end(cmd));
+    gpu_command_buffer_destroy(cmd);
+    gpu_texture_destroy(texture);
+    return 0;
+}
+
+/* GPU-016: the loss a submission detects is sticky; argument and state checks
+ * still come first; destroy stays valid. */
+static int lost(GpuDevice *device, GpuTestLog *log) {
+    GpuQueue *queue = gpu_device_get_queue(device);
+    const GpuTextureDesc desc = {8, 8, GPU_FORMAT_RGBA8_UNORM, GPU_TEXTURE_USAGE_RENDER_TARGET};
+    GpuTexture *texture = NULL;
+    GpuCommandBuffer *ended = NULL, *recording = NULL, *other = POISON(GpuCommandBuffer);
+    CHECK_OK(gpu_texture_create(&texture, device, engine_default_allocator(), &desc));
+    CHECK_OK(gpu_command_buffer_create(&ended, device, engine_default_allocator()));
+    CHECK_OK(gpu_command_buffer_create(&recording, device, engine_default_allocator()));
+    CHECK_OK(gpu_cmd_begin(ended));
+    CHECK_OK(gpu_cmd_end(ended));
+    CHECK_OK(gpu_cmd_begin(recording));
+
+    const uint32_t errors = log->errors;
+    calls.submit = VK_ERROR_DEVICE_LOST;
+    CHECK(submit_fails(queue, ended, ENGINE_RESULT_NOT_SUPPORTED) == 0, "loss");
+    calls.submit = VK_SUCCESS;
+    CHECK(device->lost, "the loss is not recorded");
+    CHECK(submit_fails(queue, ended, ENGINE_RESULT_NOT_SUPPORTED) == 0, "sticky");
+    CHECK(submit_fails(queue, recording, ENGINE_RESULT_INVALID_STATE) == 0, "state first");
+    EXPECT(gpu_command_buffer_create(&other, device, engine_default_allocator()), ENGINE_RESULT_NOT_SUPPORTED);
+    CHECK(other == NULL, "out not reset");
+    EXPECT(gpu_cmd_begin(ended), ENGINE_RESULT_NOT_SUPPORTED);
+    EXPECT(gpu_cmd_begin(recording), ENGINE_RESULT_INVALID_STATE);
+    const GpuRenderPassDesc pass = {texture, {0, 0, 0, 0}};
+    EXPECT(gpu_cmd_begin_render_pass(recording, &pass), ENGINE_RESULT_NOT_SUPPORTED);
+    EXPECT(gpu_cmd_end_render_pass(recording), ENGINE_RESULT_INVALID_STATE);
+    EXPECT(gpu_cmd_end(recording), ENGINE_RESULT_NOT_SUPPORTED);
+    bool reached = true;
+    EXPECT(gpu_queue_wait(queue, 0, UINT64_MAX, &reached), ENGINE_RESULT_NOT_SUPPORTED);
+    CHECK(!reached, "reached not reset");
+    CHECK(logged_once(log, errors) == 0, "loss");
+    gpu_command_buffer_destroy(recording);
+    gpu_command_buffer_destroy(ended);
+    gpu_texture_destroy(texture);
+    CHECK(device->child_count == 0, "a child is left");
+    return 0;
+}
+
+int main(void) {
+    GpuTestLog log = {0};
+    if (gpu_test_log_init(&log) != 0) {
+        return GPU_TEST_FAIL;
+    }
+    GpuInstance *instance = NULL;
+    int status = gpu_test_open(&instance, &log);
+    if (status != GPU_TEST_PASS) {
+        return status;
+    }
+    GpuDevice *device = NULL;
+    for (uint32_t i = 0; status == 0 && !device && i < gpu_instance_get_adapter_count(instance); i++) {
+        GpuAdapter *adapter = gpu_instance_get_adapter(instance, i);
+        bool accepted = false;
+        status = gpu_test_probe(adapter, &accepted);
+        if (status == 0 && accepted &&
+            gpu_device_create(&device, adapter, engine_default_allocator()) != ENGINE_RESULT_SUCCESS) {
+            status = GPU_TEST_FAIL;
+        }
+    }
+    if (status == 0 && !device) {
+        fprintf(stderr, "✗ FAIL: every adapter was refused\n");
+        status = GPU_TEST_FAIL;
+    }
+    if (status == 0) {
+        current = device->vk;
+        status = failures(device, &log) || lost(device, &log);
+    }
+    gpu_device_destroy(device);
+    gpu_instance_destroy(instance);
+    return gpu_test_verdict(&log, status);
+}

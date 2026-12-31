@@ -22,7 +22,9 @@ struct GpuTexture {
     GpuDevice *device;
     VkImage vk;
     VkDeviceMemory memory;
+    VkImageView view; /* what a render pass clears */
     GpuTextureDesc desc;
+    GpuTexture *next_new; /* in the device's new_textures until a submission */
 };
 
 #endif
