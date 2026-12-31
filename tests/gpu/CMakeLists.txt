@@ -1,3 +1,7 @@
+# MSVC deprecates getenv (C4996, which /sdl makes an error) for a
+# Microsoft-only _s function. gpu_test.h uses the ISO C one correctly.
+add_compile_definitions($<$<C_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
+
 # GPU header checks: gpu/api.h compiles on its own, as C17 and as C23.
 foreach(_std IN ITEMS 17 23)
   set(_name test_gpu_header_c${_std})
