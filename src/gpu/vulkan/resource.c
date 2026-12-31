@@ -297,16 +297,19 @@ void gpu_texture_destroy(GpuTexture *texture) {
         return;
     }
     GpuDevice *device = texture->device;
+    /* The first transition may ride on a submission that does not use the
+     * texture, which GPU-014 does not ask the caller to wait for. */
+    if (texture->first_use != 0 && !gpu_vk_queue_finish(device, texture->first_use)) {
+        /* Leaked whole, and still a child, so the device is leaked too (GPU-014). */
+        ENGINE_LOG_ERROR(device->instance->logger, "Gpu", "texture leaked: its submission could not be waited for");
+        gpu_vk_device_flush_messages(device);
+        return;
+    }
     for (GpuTexture **link = &device->new_textures; *link; link = &(*link)->next_new) {
         if (*link == texture) {
             *link = texture->next_new;
             break;
         }
-    }
-    /* The first transition may ride on a submission that does not use the
-     * texture, which GPU-014 does not ask the caller to wait for. */
-    if (texture->first_use != 0) {
-        gpu_vk_queue_finish(device, texture->first_use);
     }
     release_texture(texture);
     device->child_count--;
