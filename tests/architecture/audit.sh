@@ -308,7 +308,7 @@ audit_needs_the_label() {
     says 'cannot list labels' && not_ran "labels unknown"
 }
 # gone <pid>: the process ends within 5 seconds.
-gone() { local i; for i in 1 2 3 4 5; do kill -0 "$1" 2>/dev/null || return 0; sleep 1; done; kill "$1"; return 1; }
+gone() { for _ in 1 2 3 4 5; do kill -0 "$1" 2>/dev/null || return 0; sleep 1; done; kill "$1"; return 1; }
 # Output goes to a file: a surviving child must not keep $(...) open.
 audit_stops_a_run_that_takes_too_long() {
     : >"$FIX/hang"
