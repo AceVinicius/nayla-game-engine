@@ -610,6 +610,15 @@ cmd_propose() {
             || die "propose: the body needs '## Acceptance' checkboxes, each with 'Proof:'"
         has_dependencies <<<"$body" || die "propose: the body needs '## Dependencies' with 'None' or '- #N' lines"
     fi
+    # One propose at a time from list to create, or both pass the checks. Never
+    # released: the claim of a dead process can be taken.
+    if [ -n "$title" ]; then
+        local FACTORY_OWNER_PID=$$ wait_until=$((SECONDS + ${PROPOSE_WAIT:-30}))
+        until cmd_claim claim propose >/dev/null; do
+            [ "$SECONDS" -lt "$wait_until" ] || die "propose: another propose is running, nothing created"
+            sleep 0.2
+        done
+    fi
     issues="$(owner_issues)" || die "propose: cannot list issues, nothing created"
     open="$(awk -F'|' '$2 == "OPEN" && index("," $3 ",", ",proposed,") { n++ } END { print n + 0 }' <<<"$issues")" \
         || die "propose: cannot count the proposals"
@@ -921,10 +930,10 @@ claim_read() {
 }
 
 # claim <issue> / release <issue>. Exit 0 done, 3 another live session holds it.
-# The name `audit` in place of an issue is the one lock of tools/audit.
+# The names `audit` (tools/audit) and `propose` in place of an issue are locks.
 cmd_claim() {
     local verb="$1" issue="${2:-}" tmp record
-    if [ "$issue" != audit ]; then
+    if [ "$issue" != audit ] && [ "$issue" != propose ]; then
         [[ "$issue" =~ ^0*([1-9][0-9]*)$ ]] || die "usage: factory $verb <issue-number>"
         issue="${BASH_REMATCH[1]}"
     fi

@@ -225,6 +225,7 @@ case "$1 $2" in
         fi ;;
     "pr merge") : >"$FIX/open" ;;
     "issue list") echo ;;
+    "issue view") echo "ok,," ;; # approved: no label
 esac
 STUB
 # Without this stub the queue would start a real, billed Claude session.

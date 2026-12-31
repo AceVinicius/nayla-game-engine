@@ -41,7 +41,9 @@ case "$1 $2" in
                 if [ -e "$FIX/issues-outage" ]; then rm "${FIX:?}/issues-outage"; echo "HTTP 502" >&2; exit 1; fi
                 reply '[.issues[] | select(.state == "OPEN")]' ;;
         esac ;;
-    "issue view") reply --argjson n "$3" '.issues[] | select(.number == $n)' ;;
+    "issue view")
+        [ ! -e "$FIX/issue-view-fails" ] || { echo "HTTP 502" >&2; exit 1; }
+        reply --argjson n "$3" '.issues[] | select(.number == $n)' ;;
     "pr list")
         # One failed query once the file $FIX/outage exists and a PR is the owner's.
         if [ -e "$FIX/outage" ] && grep -q '^wait ' "$FIX/events" && [ "$(grep -c '^pr view' "$FIX/log")" -ge 2 ]; then
@@ -386,6 +388,24 @@ proposed_issues_are_left_to_the_owner() {
     is 0 || return 1
     did_not '^start' && grep -q 'no open issues' "$FIX/out" || fail "proposed issues counted"
 }
+# parked <world> <how the PR would need a session>: none starts, and no failure.
+parked() {
+    world "$1" 1:None
+    open_pr 1
+    case "$2" in
+        conflict) edit '(.prs[0]).mergeStateStatus = "DIRTY"' ;;
+        checks) : >"$FIX/fail.101" ;;
+    esac
+    case "$3" in
+        proposed) edit '(.issues[0]).labels = [{name: "proposed"}]' ;;
+        unknown) : >"$FIX/issue-view-fails" ;;
+    esac
+    queue
+    is 0 && did_not '^start' && { grep -q 'PR 101 parked' "$FIX/out" || fail "no message"; }
+}
+proposed_pr_with_a_conflict_is_parked() { parked "$1" conflict proposed; }
+proposed_pr_with_failed_checks_is_parked() { parked "$1" checks proposed; }
+unknown_labels_start_no_session() { parked "$1" conflict unknown; }
 claimed_last_goal_closes_without_a_problem() {
     goal_world "$1"
     queue

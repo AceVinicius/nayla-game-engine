@@ -34,6 +34,12 @@ case "$1 $2" in
     "issue create")
         printf '%s\0' "$@" >"$FIX/created"
         [ ! -e "$FIX/create-fails" ] || exit 1
+        if [ -e "$FIX/slow-create" ]; then
+            sleep 1
+            echo x >>"$FIX/creates"
+            jq '. + [{number: 99, state: "OPEN", title: "new", labels: [{name: "proposed"}]}]' \
+                "$FIX/issues.json" >"$FIX/issues.$$" && mv "$FIX/issues.$$" "$FIX/issues.json"
+        fi
         echo "https://github.com/owner/repo/issues/99" ;;
     *) echo "stub gh: unexpected call: $*" >&2; exit 1 ;;
 esac
@@ -170,6 +176,32 @@ propose_reports_a_failed_create() {
     propose new; is 2 "create failed" && says 'gh issue create failed'
 }
 
+propose_in_parallel_keeps_the_cap() {
+    issues "$(issue 1 OPEN a proposed)" "$(issue 2 OPEN b proposed)"
+    : >"$FIX/slow-create"
+    printf '%s' "$BODY" | "$REPO/tools/factory" propose first - >/dev/null 2>&1 & local a=$!
+    printf '%s' "$BODY" | "$REPO/tools/factory" propose second - >/dev/null 2>&1 & local b=$!
+    wait "$a"; local ra=$?
+    wait "$b"; local rb=$?
+    OUT="exits $ra $rb"
+    [ "$(grep -c . "$FIX/creates")" = 1 ] || { fail "not exactly one issue created"; return 1; }
+    [ "$((ra + rb))" = 3 ] || fail "wanted one success and one cap refusal"
+}
+propose_lock_of_a_dead_process_is_taken() {
+    mkdir -p "$REPO/.git/claims" && echo "999999 long ago" >"$REPO/.git/claims/propose.1" || return 1
+    propose new; is 0 "dead holder"
+}
+propose_refuses_while_the_lock_is_held() {
+    sleep 60 >/dev/null 2>&1 & SLEEPER=$!
+    FACTORY_OWNER_PID=$SLEEPER "$REPO/tools/factory" claim propose >/dev/null || return 1
+    export PROPOSE_WAIT=1
+    propose new; is 2 "held" || return 1
+    says 'another propose' && not_created held
+    local rc=$?
+    kill "$SLEEPER"
+    return $rc
+}
+
 sha_file() { echo "$REPO/.git/audit/qa.sha"; }
 clean() {
     [ "$(git -C "$REPO" worktree list | wc -l | tr -d ' ')" = 1 ] || { fail "$1: worktree left"; return 1; }
@@ -241,6 +273,13 @@ audit_failure_records_nothing() {
     echo 0 >"$FIX/exit"; echo "a command was refused" >"$FIX/says"
     audit qa; is 1 "no done line" || return 1
     [ ! -e "$(sha_file)" ] || fail "sha recorded without the done line"
+}
+audit_done_must_be_the_last_line() {
+    printf 'audit: done\nbut a later command was refused\n' >"$FIX/says"
+    audit qa; is 1 "done line not last" || return 1
+    [ ! -e "$(sha_file)" ] || { fail "sha recorded"; return 1; }
+    printf 'report\naudit: done\n\n  \n' >"$FIX/says"
+    audit qa; is 0 "blank lines after it"
 }
 audit_skips_at_the_cap() {
     issues "$(issue 1 OPEN a proposed)" "$(issue 2 OPEN b proposed)" "$(issue 3 OPEN c proposed)"

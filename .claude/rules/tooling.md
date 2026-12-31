@@ -15,7 +15,7 @@ Use `tools/factory` for routine operations:
 - `pr-answer <pr> <id> fixed <sha>|declined "<reason>" ...`: reply to and resolve Copilot threads.
 - `issue <n>`: title, state, labels, body of an owner's issue, warns on criteria without `Proof:`; use instead of `gh issue view`.
 - `issues`: number, state, labels and title of every issue of the owner.
-- `propose <title> -` (body on stdin): create a `proposed` issue (`rules/tasks.md` § Audits); refused at 3 open ones, on a title already used, or when the list cannot be read. The body needs `## Acceptance` with `Proof:` and `## Dependencies`. `propose --room`: how many more (exit 3: none; fails without the label: `gh label create proposed`, once).
+- `propose <title> -` (body on stdin): create a `proposed` issue (`rules/tasks.md` § Audits); refused at 3 open ones, on a title already used, or when the list cannot be read; one `propose` runs at a time. The body needs `## Acceptance` with `Proof:` and `## Dependencies`. `propose --room`: how many more (exit 3: none; fails without the label: `gh label create proposed`, once).
 - `claim|release <n>`: this session's local lock on issue `n`, shared by all worktrees; exit 3: another live session holds it. A dead session's claim can be taken. The owner is `CLAUDE_PID` (in a terminal, set it per command, never `export` it: `FACTORY_OWNER_PID=$$ tools/factory claim 7`).
 - `ready [--goals]`: issues that can start now (dependencies closed, no open PR, unclaimed), best first; `--goals`: goals due for their check. Anything unknown is not ready.
 - `cleanup`: delete local branches that are all on `origin/main` or in the head of a merged PR (not `main`, not checked out); prints each hash, keeps the rest; exit 1 if something could not be checked.

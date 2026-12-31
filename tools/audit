@@ -164,7 +164,8 @@ done
 wait "$child"
 rc=$?
 # Exit 0 alone does not say the audit ran; the skill's last line does.
-if [ "$rc" -ne 0 ] || ! grep -qE '^audit: done[[:space:]]*$' "$log"; then
+last_line="$(grep -v '^[[:space:]]*$' "$log" | tail -n 1)"
+if [ "$rc" -ne 0 ] || [[ ! "$last_line" =~ ^audit:\ done[[:space:]]*$ ]]; then
     say "failed (claude exit $rc), see $log" >&2
     exit 1
 fi

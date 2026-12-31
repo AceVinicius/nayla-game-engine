@@ -61,6 +61,8 @@ STATE=() ISSUE=() FIXED=() REVIEW=() CONFLICT=()    # by PR number
 TRIED=() STATES_HELD=()  # by issue; by PR: another session holds its issue
 TRIES=() UNSEEN=()       # by PR: failed gates and merges; unknown reads in a row
 AFTER=()                 # by PR: do not look before this second
+UNLABELLED=()            # by PR: reads of its issue's labels that told nothing
+PARKED=" "               # issues whose PR got no session for want of approval
 TRAIN=""                 # the auto PR being brought up to date and merged
 
 hold() { [ -z "${ISSUE[$1]}" ] || "$FACTORY" claim "${ISSUE[$1]}" >/dev/null; }
@@ -269,6 +271,30 @@ merge() {
     esac
 }
 
+# True if a session may work on the PR: the owner approved its issue
+# (rules/tasks.md § Audits). Otherwise the PR is parked, or asked again later
+# while the labels are unknown; neither is a failure of the queue.
+approved() {
+    local pr="$1" issue="${ISSUE[$1]}" labels
+    [ -n "$issue" ] || return 0
+    labels="$(gh_q issue view "$issue" --repo "$REPO" --json labels -q '"ok," + ([.labels[]?.name] | join(",")) + ","')" \
+        || labels=""
+    case "$labels" in
+        ok*,proposed,*) say "PR $pr parked: issue $issue is labelled proposed (not approved)" ;;
+        ok,*) return 0 ;;
+        *)
+            UNLABELLED[pr]=$((${UNLABELLED[pr]:-0} + 1))
+            if [ "${UNLABELLED[pr]}" -lt "$RETRIES" ]; then
+                AFTER[pr]=$((SECONDS + POLL))
+                return 1
+            fi
+            say "PR $pr parked: cannot read the labels of issue $issue" ;;
+    esac
+    PARKED+="$issue "
+    settle "$pr" done
+    return 1
+}
+
 # One step for a tracked PR. A failed query is unknown: the next scan retries.
 step_pr() {
     local pr="$1" view state mss head
@@ -318,6 +344,7 @@ step_pr() {
         fix:*|conflict:*|review:*)
             # The session takes the claim itself.
             drop "$pr"
+            approved "$pr" || return 0
             if start_session "$pr" "${ISSUE[pr]:--}"; then
                 [ "${STATE[pr]}" != fix ] || FIXED[pr]=1
                 STATE[pr]=""
@@ -465,4 +492,9 @@ done
 [ "$LIMITED" = 0 ] || exit 0
 open="$(open_issues)" || die "cannot list issues"
 [ -n "$open" ] || { say "no open issues: run /roadmap"; exit 0; }
-stop "nothing ready: open issues are blocked, parked or claimed"
+# A parked issue is the owner's: not stuck work.
+for n in $open; do
+    [[ "$PARKED" == *" $n "* ]] || stop "nothing ready: open issues are blocked, parked or claimed"
+done
+say "only unapproved or unreadable issues are left: see above"
+exit 0
