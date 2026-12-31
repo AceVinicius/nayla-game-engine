@@ -1,0 +1,28 @@
+/* Fails to compile when nayla_target_hardening (cmake/Common.cmake) does not
+ * reach the build. Only options that predefine a macro can be seen from here:
+ * not the linker options, -fstack-clash-protection, -fstrict-flex-arrays or
+ * anything of MSVC. */
+#if defined(__GNUC__)
+#ifndef __SSP_STRONG__
+#error "no -fstack-protector-strong"
+#endif
+#if defined(__ELF__) && !defined(__PIE__)
+#error "not position-independent"
+#endif
+#if defined(__aarch64__) && !defined(__ARM_FEATURE_PAC_DEFAULT)
+#error "no -mbranch-protection"
+#endif
+#if defined(__x86_64__) && !defined(__CET__)
+#error "no -fcf-protection"
+#endif
+#if defined(__OPTIMIZE__) && !defined(NAYLA_SANITIZED)
+#if !defined(_FORTIFY_SOURCE) || _FORTIFY_SOURCE != 3
+#error "no _FORTIFY_SOURCE=3 in an optimized build"
+#endif
+#endif
+#endif
+
+int main(void)
+{
+    return 0;
+}

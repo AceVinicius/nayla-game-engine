@@ -23,6 +23,14 @@ endif()
 
 add_test(NAME architecture/core_invariants COMMAND test_core_invariants)
 
+# cmake/Common.cmake's hardening reaches a build: the compile is the check.
+add_executable(test_hardening test_hardening.c)
+nayla_target_warnings(test_hardening)
+if("${CMAKE_C_FLAGS}" MATCHES "-fsanitize=")
+  target_compile_definitions(test_hardening PRIVATE NAYLA_SANITIZED)
+endif()
+add_test(NAME architecture/hardening COMMAND test_hardening)
+
 # C17 build check: recompile every engine library source as C17. The source
 # list is read from the targets, so a new file is covered automatically.
 set(_c17_sources test_c17_build.c)

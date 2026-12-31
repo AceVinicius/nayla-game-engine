@@ -8,6 +8,10 @@
 #
 # Patterns are extended regexes (grep -E). Include checks are case-insensitive;
 # the allocation and output checks stay case-sensitive, as before.
+include(CheckCCompilerFlag)
+include(CheckLinkerFlag)
+include(CheckPIESupported)
+
 set(NAYLA_FORBID_PATTERN_SCRIPT "${CMAKE_SOURCE_DIR}/cmake/forbid-pattern.sh")
 
 # The shell of the forbid_* checks and the shell-based tests. On Windows it is
@@ -21,8 +25,58 @@ else()
   find_program(NAYLA_BASH bash REQUIRED)
 endif()
 
+# Build hardening for `target`: compile and link options, and PIE. Called by
+# nayla_target_warnings, so every project target gets it.
+# GCC, Clang and AppleClang follow the OpenSSF guide, each option only where a
+# probe accepts it (compiler, linker, architecture):
+# https://best.openssf.org/Compiler-Hardening-Guides/Compiler-Options-Hardening-Guide-for-C-and-C++.html
+# _FORTIFY_SOURCE needs optimization and conflicts with sanitizers, so Debug and
+# -fsanitize builds do not get it; -U first, as a distribution may predefine it.
+# MSVC:
+# https://learn.microsoft.com/en-us/cpp/build/reference/sdl-enable-additional-security-checks
+# https://learn.microsoft.com/en-us/cpp/build/reference/guard-enable-control-flow-guard
+# https://learn.microsoft.com/en-us/cpp/build/reference/dynamicbase
+# https://learn.microsoft.com/en-us/cpp/build/reference/cetcompat (x64 only)
+function(nayla_target_hardening target)
+  check_pie_supported(LANGUAGES C)
+  set_target_properties(${target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  set(_compile "")
+  set(_link "")
+  if(MSVC)
+    set(_compile /sdl /guard:cf)
+    set(_link /guard:cf /DYNAMICBASE)
+    if(CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+      list(APPEND _link /CETCOMPAT)
+    endif()
+  else()
+    # An ignored option must fail its probe, not warn in every compile.
+    set(CMAKE_REQUIRED_FLAGS -Werror)
+    foreach(_flag IN ITEMS -fstack-protector-strong -fstack-clash-protection
+        -fstrict-flex-arrays=3 -fcf-protection=full -mbranch-protection=standard)
+      string(MAKE_C_IDENTIFIER "NAYLA_HAS${_flag}" _has)
+      check_c_compiler_flag(${_flag} ${_has})
+      if(${_has})
+        list(APPEND _compile ${_flag})
+      endif()
+    endforeach()
+    # ELF only: other linkers reject -z.
+    foreach(_z IN ITEMS relro now noexecstack)
+      check_linker_flag(C "LINKER:-z,${_z}" NAYLA_HAS_Z_${_z})
+      if(NAYLA_HAS_Z_${_z})
+        list(APPEND _link "LINKER:-z,${_z}")
+      endif()
+    endforeach()
+    if(NOT "${CMAKE_C_FLAGS} ${CMAKE_OBJC_FLAGS}" MATCHES "-fsanitize=")
+      set(_optimized "$<CONFIG:Release,RelWithDebInfo,MinSizeRel>")
+      list(APPEND _compile "$<${_optimized}:-U_FORTIFY_SOURCE;-D_FORTIFY_SOURCE=3>")
+    endif()
+  endif()
+  target_compile_options(${target} PRIVATE ${_compile})
+  target_link_options(${target} PRIVATE ${_link})
+endfunction()
+
 # Warning flags for `target`, chosen per compiler by generator expression, so
-# every target gets the same set. Usage: nayla_target_warnings(target [PEDANTIC_ERRORS])
+# every target gets the same set, and hardens it (nayla_target_hardening). Usage: nayla_target_warnings(target [PEDANTIC_ERRORS])
 # GCC, Clang and AppleClang: -Wall -Wextra -Wpedantic and the strict set below,
 # plus -pedantic-errors with PEDANTIC_ERRORS. -Werror=format-security is an error
 # even without warnings-as-errors. MSVC: /W4. Warnings-as-errors is not set here; it comes from
@@ -45,6 +99,7 @@ function(nayla_target_warnings target)
       "$<$<COMPILE_LANG_AND_ID:${_lang},MSVC>:/W4;/utf-8>"
     )
   endforeach()
+  nayla_target_hardening(${target})
 endfunction()
 
 # Reads a pattern file (one ERE per line, no comment lines) into `out` as one
