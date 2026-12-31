@@ -12,6 +12,9 @@ const char *gpu_vk_result_name(VkResult result) {
     case VK_ERROR_LAYER_NOT_PRESENT: return "VK_ERROR_LAYER_NOT_PRESENT";
     case VK_ERROR_EXTENSION_NOT_PRESENT: return "VK_ERROR_EXTENSION_NOT_PRESENT";
     case VK_ERROR_INCOMPATIBLE_DRIVER: return "VK_ERROR_INCOMPATIBLE_DRIVER";
+    case VK_ERROR_DEVICE_LOST: return "VK_ERROR_DEVICE_LOST";
+    case VK_ERROR_FEATURE_NOT_PRESENT: return "VK_ERROR_FEATURE_NOT_PRESENT";
+    case VK_ERROR_TOO_MANY_OBJECTS: return "VK_ERROR_TOO_MANY_OBJECTS";
     default: return "unexpected VkResult";
     }
 }
@@ -20,6 +23,21 @@ EngineResult gpu_vk_failure_result(VkResult result) {
     return result == VK_ERROR_OUT_OF_HOST_MEMORY || result == VK_ERROR_OUT_OF_DEVICE_MEMORY
                ? ENGINE_RESULT_OUT_OF_MEMORY
                : ENGINE_RESULT_INVALID_STATE;
+}
+
+EngineResult gpu_vk_driver_result(VkResult result) {
+    const EngineResult failure = gpu_vk_failure_result(result);
+    return failure == ENGINE_RESULT_OUT_OF_MEMORY ? failure : ENGINE_RESULT_NOT_SUPPORTED;
+}
+
+bool gpu_vk_has_extension(const VkExtensionProperties *extensions, uint32_t count, const char *name) {
+    for (uint32_t i = 0; i < count; i++) {
+        /* Bounded: the driver's name need not be terminated. */
+        if (strncmp(extensions[i].extensionName, name, VK_MAX_EXTENSION_NAME_SIZE) == 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 EngineResult gpu_vk_create_result(VkResult result) {

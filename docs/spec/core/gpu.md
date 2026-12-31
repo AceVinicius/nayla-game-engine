@@ -1,6 +1,6 @@
 # GPU API — Contract Specification, Parts 1 and 2
 
-**Status:** Accepted (part 1 2026-12-28, part 2 2026-12-30). Part 1: the header (#103) and the `none` backend (#104) are implemented; in the Vulkan backend, instance and adapters (#107) are implemented and the rest (#108–#111) is not. Part 2 (§18–§21): not implemented; its declarations and its Vulkan backend are #113.
+**Status:** Accepted (part 1 2026-12-28, part 2 2026-12-30). Part 1: the header (#103) and the `none` backend (#104) are implemented; in the Vulkan backend, instance and adapters (#107) and the device, queue, capabilities and device loss (#108) are implemented and the rest (#109–#111) is not. Part 2 (§18–§21): not implemented; its declarations and its Vulkan backend are #113.
 **Date:** 2026-12-30
 **Author:** `gpu-architect`
 **Scope:** instance, adapter, device, one graphics queue, capabilities, buffer, render-target texture, commands (transition, clear, copy to buffer), submission, surface and swapchain (part 1); shader, vertex layout, graphics pipeline, vertex buffer, draw (part 2). Binding on `src/gpu/api.h` and every GPU backend.

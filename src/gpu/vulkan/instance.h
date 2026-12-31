@@ -1,5 +1,5 @@
 /* The Vulkan backend's instance and adapter objects. Internal to the backend;
- * its tests read them too. */
+ * its tests read and force them too. */
 #ifndef NAYLA_GPU_VULKAN_INSTANCE_H
 #define NAYLA_GPU_VULKAN_INSTANCE_H
 
@@ -11,6 +11,7 @@
 struct GpuAdapter {
     GpuInstance *instance; /* whose queued messages a call on this adapter logs */
     VkPhysicalDevice physical_device;
+    uint32_t api_version; /* the driver's; gpu_device_create judges it (GPU-030) */
     GpuAdapterInfo info; /* read once, with the snapshot (GPU-023) */
 };
 
@@ -23,6 +24,8 @@ struct GpuInstance {
     PFN_vkDestroyDebugUtilsMessengerEXT destroy_messenger;
     GpuAdapter *adapters;
     uint32_t adapter_count;
+    uint32_t device_count; /* live children (GPU-014) */
+    bool surface_extension; /* VK_KHR_surface is enabled: a swapchain may be */
     GpuVkMessages messages;
 };
 

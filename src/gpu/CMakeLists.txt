@@ -27,7 +27,7 @@ if(NOT NAYLA_GPU_BACKEND IN_LIST _nayla_gpu_known)
 endif()
 
 # ADR-013 Decision 3: built whichever backend is selected.
-add_library(engine_gpu_none STATIC none/instance.c none/gpu_none.c)
+add_library(engine_gpu_none STATIC none/instance.c none/device.c none/gpu_none.c)
 target_link_libraries(engine_gpu_none PUBLIC engine_gpu_api engine_foundation)
 nayla_target_warnings(engine_gpu_none)
 

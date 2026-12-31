@@ -9,11 +9,18 @@
 
 /* Limits on driver-reported counts, so a hostile one cannot exhaust memory. */
 #define GPU_VK_MAX_ADAPTERS   256u
-#define GPU_VK_MAX_PROPERTIES 4096u   /* instance layers or extensions */
+#define GPU_VK_MAX_PROPERTIES 4096u   /* layers or extensions */
 /* How often a list that keeps changing (VK_INCOMPLETE) is read again. */
 #define GPU_VK_MAX_ATTEMPTS   8u
 
 const char *gpu_vk_result_name(VkResult result);
+
+/* The result of a failed driver call after the instance exists: OUT_OF_MEMORY
+ * or NOT_SUPPORTED (GPU-011). */
+EngineResult gpu_vk_driver_result(VkResult result);
+
+/* Whether the driver's list names the extension. */
+bool gpu_vk_has_extension(const VkExtensionProperties *extensions, uint32_t count, const char *name);
 
 /* The result of a failed (or successful) vkCreateInstance (GPU-021). */
 EngineResult gpu_vk_create_result(VkResult result);

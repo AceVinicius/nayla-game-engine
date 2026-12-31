@@ -43,7 +43,7 @@ static EngineResult fail(const GpuInstance *instance, const char *what, VkResult
     return result;
 }
 
-static EngineResult find_extensions(const GpuInstance *instance, bool *out_portability, bool *out_debug_utils) {
+static EngineResult find_extensions(GpuInstance *instance, bool *out_portability, bool *out_debug_utils) {
     void *items = NULL;
     uint32_t count = 0;
     VkResult driver = VK_SUCCESS;
@@ -52,13 +52,9 @@ static EngineResult find_extensions(const GpuInstance *instance, bool *out_porta
     if (result != ENGINE_RESULT_SUCCESS) {
         return fail(instance, "vkEnumerateInstanceExtensionProperties", driver, result);
     }
-    const VkExtensionProperties *extensions = items;
-    for (uint32_t i = 0; i < count; i++) {
-        /* Bounded: the driver's name need not be terminated. */
-        const char *name = extensions[i].extensionName;
-        *out_portability |= strncmp(name, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME, VK_MAX_EXTENSION_NAME_SIZE) == 0;
-        *out_debug_utils |= strncmp(name, VK_EXT_DEBUG_UTILS_EXTENSION_NAME, VK_MAX_EXTENSION_NAME_SIZE) == 0;
-    }
+    *out_portability = gpu_vk_has_extension(items, count, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+    *out_debug_utils = gpu_vk_has_extension(items, count, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+    instance->surface_extension = gpu_vk_has_extension(items, count, VK_KHR_SURFACE_EXTENSION_NAME);
     engine_free(instance->allocator, items);
     return ENGINE_RESULT_SUCCESS;
 }
@@ -99,9 +95,13 @@ static EngineResult create_vk_instance(GpuInstance *instance, uint32_t flags) {
                                                  " or " VK_EXT_DEBUG_UTILS_EXTENSION_NAME " is missing");
     }
 
-    const char *extensions[2];
+    const char *extensions[3];
     uint32_t extension_count = 0;
     VkInstanceCreateFlags create_flags = 0;
+    if (instance->surface_extension) {
+        /* A device's swapchain extension requires it. */
+        extensions[extension_count++] = VK_KHR_SURFACE_EXTENSION_NAME;
+    }
     if (portability) {
         /* GPU-023: without it, portability drivers are filtered out. */
         extensions[extension_count++] = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
@@ -191,6 +191,7 @@ static EngineResult take_adapter_snapshot(GpuInstance *instance) {
         vkGetPhysicalDeviceMemoryProperties(devices[i], &memory);
         instance->adapters[i].instance = instance;
         instance->adapters[i].physical_device = devices[i];
+        instance->adapters[i].api_version = properties.apiVersion;
         gpu_vk_adapter_info(&properties, &memory, &instance->adapters[i].info);
     }
     instance->adapter_count = count;
@@ -242,9 +243,17 @@ EngineResult gpu_instance_create(GpuInstance **out, const EngineAllocator *alloc
 }
 
 void gpu_instance_destroy(GpuInstance *instance) {
-    if (instance) {
-        release(instance);
+    if (!instance) {
+        return;
     }
+    if (instance->device_count != 0) {
+        /* GPU-014: leak rather than pull the instance from under a device. */
+        gpu_vk_messages_flush(&instance->messages, instance->logger);
+        ENGINE_LOG_ERROR(instance->logger, "Gpu", "instance destroyed with %u live devices; it is leaked",
+                         (unsigned)instance->device_count);
+        return;
+    }
+    release(instance);
 }
 
 /* GPU-012: a queued driver message is logged by the next call. `self` lets a
