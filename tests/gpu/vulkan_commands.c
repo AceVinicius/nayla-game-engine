@@ -9,8 +9,8 @@
 /* The backend's calls of these functions come here: the executable's definition
  * wins over the loader's. Each forwards to the driver unless a result is forced. */
 static struct {
-    VkResult pool, begin, end, submit, wait; /* VK_SUCCESS: forward */
-    bool unfinished;                         /* the semaphore counter reads 0 */
+    VkResult pool, begin, end, submit, wait, counter; /* VK_SUCCESS: forward */
+    bool unfinished; /* the semaphore counter reads 0 */
 } calls;
 
 #define NEXT(device, name) ((PFN_##name)vkGetDeviceProcAddr(device, #name))
@@ -40,6 +40,9 @@ VKAPI_ATTR VkResult VKAPI_CALL vkWaitSemaphores(VkDevice device, const VkSemapho
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkGetSemaphoreCounterValue(VkDevice device, VkSemaphore semaphore, uint64_t *value) {
+    if (calls.counter != VK_SUCCESS) {
+        return calls.counter;
+    }
     if (calls.unfinished) {
         *value = 0;
         return VK_SUCCESS;
@@ -94,6 +97,15 @@ static int failures(GpuDevice *device, GpuTestLog *log) {
     CHECK(logged_once(log, errors) == 0, "end");
     CHECK(submit_fails(queue, cmd, ENGINE_RESULT_INVALID_STATE) == 0, "initial after a failed end");
 
+    /* A failed begin drops the ended recording (GPU-050). */
+    CHECK_OK(gpu_cmd_begin(cmd));
+    CHECK_OK(gpu_cmd_end(cmd));
+    calls.begin = VK_ERROR_OUT_OF_HOST_MEMORY;
+    EXPECT(gpu_cmd_begin(cmd), ENGINE_RESULT_OUT_OF_MEMORY);
+    calls.begin = VK_SUCCESS;
+    CHECK(logged_once(log, errors) == 0, "begin from ended");
+    CHECK(submit_fails(queue, cmd, ENGINE_RESULT_INVALID_STATE) == 0, "initial after a failed begin");
+
     CHECK_OK(gpu_cmd_begin(cmd));
     CHECK_OK(gpu_cmd_transition_texture(cmd, texture, GPU_TEXTURE_STATE_RENDER_TARGET,
                                         GPU_TEXTURE_STATE_COPY_SOURCE));
@@ -108,6 +120,12 @@ static int failures(GpuDevice *device, GpuTestLog *log) {
     CHECK_OK(gpu_queue_submit(queue, cmd, &value));
     CHECK(value == 1, "value %llu", (unsigned long long)value);
 
+    /* A failed query leaves the buffer submitted (GPU-050): the next begin
+     * still asks whether it has finished. */
+    calls.counter = VK_ERROR_OUT_OF_HOST_MEMORY;
+    EXPECT(gpu_cmd_begin(cmd), ENGINE_RESULT_OUT_OF_MEMORY);
+    calls.counter = VK_SUCCESS;
+    CHECK(logged_once(log, errors) == 0, "counter");
     calls.unfinished = true;
     EXPECT(gpu_cmd_begin(cmd), ENGINE_RESULT_INVALID_STATE);
     calls.unfinished = false;

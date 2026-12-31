@@ -176,7 +176,7 @@ EngineResult gpu_cmd_begin(GpuCommandBuffer *cmd) {
         if (driver == VK_SUCCESS) {
             cmd->state = GPU_VK_COMMANDS_RECORDING;
         } else {
-            cmd->state = GPU_VK_COMMANDS_INITIAL; /* the old recording is gone */
+            cmd->state = GPU_VK_COMMANDS_INITIAL; /* GPU-050 */
             result = gpu_vk_device_fail(device, "vkBeginCommandBuffer", driver);
         }
     }
