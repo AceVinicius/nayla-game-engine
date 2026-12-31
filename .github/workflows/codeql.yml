@@ -59,7 +59,8 @@ jobs:
           category: "/language:c-cpp"
 
   # The build above is Linux-only. This reads the whole tree without building,
-  # so the win32 and macOS sources and the _WIN32 branches are analyzed too.
+  # so the win32 and macOS C sources and the _WIN32 branches are analyzed too.
+  # CodeQL does not support Objective-C: src/platform/macos/*.m is not analyzed.
   analyze-no-build:
     name: CodeQL (c-cpp, no build)
     runs-on: ubuntu-latest
