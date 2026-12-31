@@ -7,7 +7,6 @@
 #
 # usage: tools/queue [-j N] [max-sessions]   (default -j 1, 20), from a clean
 # checkout of main. One log per session and per pr-wait in <git dir>/queue-logs.
-# Sessions run in the Bash sandbox of tools/queue-sandbox.json.
 # QUEUE_CLAUDE_FLAGS  extra claude flags, split on spaces
 # QUEUE_NO_AUTOMERGE  set to 1 to leave every merge to the owner
 # QUEUE_POLL          seconds between GitHub checks (default 120)
@@ -106,7 +105,7 @@ session() {
     cd "$PROJECT_DIR" || return 2
     # shellcheck disable=SC2086 # flags are split on purpose
     env -u CLAUDE_PID -u FACTORY_OWNER_PID claude -p "$1" --model sonnet --permission-mode auto \
-        --settings "$PROJECT_DIR/tools/queue-sandbox.json" ${QUEUE_CLAUDE_FLAGS:-}
+        ${QUEUE_CLAUDE_FLAGS:-}
 }
 
 # busy <pr or -> <issue or ->: a job works on one of them; "-" matches nothing.
