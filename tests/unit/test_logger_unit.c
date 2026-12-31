@@ -5,7 +5,6 @@
 
 #include <inttypes.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <string.h>
 #include "src/core/logging.h"
 #include "tests/check.h"
@@ -45,7 +44,7 @@ static void capture_write(const EngineLogSink *sink, const EngineLogRecord *reco
 }
 
 static EngineLogSink capture_sink(Capture *cap, EngineLogLevel min_level) {
-    return (EngineLogSink){.write = capture_write, .user_data = cap, .min_level = min_level};
+    return (EngineLogSink){.write = capture_write, .user_data = cap, .min_level = (int32_t)min_level};
 }
 
 /* LOG-INV-3: a name for every level, and for an out-of-range value. */
@@ -127,14 +126,13 @@ static int test_truncation(void) {
     EngineLogger logger;
     Capture cap = {0};
     EngineLogSink sink = capture_sink(&cap, ENGINE_LOG_LEVEL_TRACE);
-    char format[32];
 
     CHECK_OK(engine_log_init(&logger, ENGINE_LOG_LEVEL_TRACE));
     CHECK_OK(engine_log_add_sink(&logger, &sink));
 
-    /* "%0<N>u" prints a number zero-padded to N digits: longer than the buffer. */
-    snprintf(format, sizeof(format), "%%0%zuu", (size_t)ENGINE_LOG_MESSAGE_MAX + 100);
-    engine_log_write(&logger, ENGINE_LOG_LEVEL_INFO, "Core", NULL, 0, format, 0u);
+    /* A number zero-padded past the buffer size. */
+    engine_log_write(&logger, ENGINE_LOG_LEVEL_INFO, "Core", NULL, 0, "%0*u",
+                     (int)ENGINE_LOG_MESSAGE_MAX + 100, 0u);
 
     CHECK(cap.count == 1, "truncated message not delivered (count=%zu)", cap.count);
     const Captured *r = &cap.records[0];
