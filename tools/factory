@@ -616,7 +616,7 @@ cmd_propose() {
     room=$((PROPOSED_CAP > open ? PROPOSED_CAP - open : 0))
     if [ -z "$title" ]; then
         local labels
-        labels="$(gh_q label list --repo "$REPO" --search proposed --limit 100 --json name -q '"ok", .[].name')" \
+        labels="$(gh_q label list --repo "$REPO" --limit 1000 --json name -q '"ok", .[].name')" \
             && [ "${labels%%$'\n'*}" = ok ] || die "propose: cannot list labels"
         grep -qxF proposed <<<"$labels" \
             || die "propose: the label 'proposed' does not exist (gh label create proposed)"

@@ -13,9 +13,10 @@ mkdir "$WORK/bin" || exit 1
 # gh: `issue list` answers from $FIX/issues.json (missing: a failed call).
 cat >"$WORK/bin/gh" <<'STUB'
 #!/bin/bash
-q="" prev=""
+q="" prev="" search=""
 for a in "$@"; do
     [ "$prev" = -q ] && q="$a"
+    [ "$prev" = --search ] && search="$a"
     prev="$a"
 done
 case "$1 $2" in
@@ -27,7 +28,9 @@ case "$1 $2" in
         jq -r "$q" "$FIX/view.json" ;;
     "label list")
         [ -f "$FIX/labels.json" ] || { echo "HTTP 502" >&2; exit 1; }
-        jq -r "$q" "$FIX/labels.json" ;;
+        # Like gh: with no match it prints nothing and does not run -q.
+        found="$(jq -c --arg s "$search" 'map(select(.name | contains($s)))' "$FIX/labels.json")"
+        [ "$found" = '[]' ] || jq -r "$q" <<<"$found" ;;
     "issue create")
         printf '%s\0' "$@" >"$FIX/created"
         [ ! -e "$FIX/create-fails" ] || exit 1
@@ -251,10 +254,13 @@ audit_unknown_cap_is_an_error() {
     not_ran "gh down"
 }
 audit_needs_the_label() {
-    echo '[{"name":"proposed-later"}]' >"$FIX/labels.json"
-    audit qa; is 2 "no label" || return 1
-    says 'gh label create proposed' || return 1
-    not_ran "no label" && clean "no label" || return 1
+    local other
+    for other in bug proposed-later; do
+        echo "[{\"name\":\"$other\"}]" >"$FIX/labels.json"
+        audit qa; is 2 "only the label $other" || return 1
+        says 'gh label create proposed' || return 1
+        not_ran "no label" && clean "no label" || return 1
+    done
     rm "${FIX:?}/labels.json"
     audit qa; is 2 "labels unknown" || return 1
     says 'cannot list labels' && not_ran "labels unknown"
