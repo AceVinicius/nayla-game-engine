@@ -1,6 +1,8 @@
 #!/bin/bash
 # Tests of the GPU backend tools/factory builds (rules/tooling.md): vulkan when
 # CMake finds Vulkan on the host, else none, and every command says which.
+# The test rows are functions run by name.
+# shellcheck disable=SC2329
 set -uo pipefail
 
 FACTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/tools/factory"

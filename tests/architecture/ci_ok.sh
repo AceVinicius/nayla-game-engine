@@ -19,30 +19,34 @@ verdict() {
     [ "$got" = "$want" ] || fail "$name: want $want, got $got"
 }
 
-#        want  name                       changes   code    job results
-verdict pass "all success"                success   true    success success success success success
-verdict pass "success with code=false"    success   false   success success success success success
-verdict pass "skipped with code=false"    success   false   skipped skipped skipped skipped skipped
-verdict fail "one failure"                success   true    success failure success success success
-verdict fail "one failure, code=false"    success   false   skipped failure skipped skipped skipped
-verdict fail "one cancelled"              success   true    success success success cancelled success
-verdict fail "one cancelled, code=false"  success   false   cancelled skipped skipped skipped skipped
-verdict fail "skipped with code=true"     success   true    success skipped success success success
-verdict fail "changes failed"             failure   true    success success success success success
-verdict fail "changes skipped"            skipped   false   skipped skipped skipped skipped skipped
-verdict fail "empty changes"              ""        true    success success success success success
-verdict fail "empty code"                 success   ""      success success success success success
-verdict fail "unknown code"               success   yes     success success success success success
-verdict fail "unknown result"             success   true    success maybe success success success
-verdict fail "unknown result, code=false" success   false   skipped maybe skipped skipped skipped
-verdict fail "empty result"               success   true    success "" success success success
-verdict fail "empty result, code=false"   success   false   "" skipped skipped skipped skipped
+#        want  name                       changes   code    lint      job results
+verdict pass "all success"                success   true    success   success success success success success success
+verdict pass "success with code=false"    success   false   success   success success success success success success
+verdict pass "skipped with code=false"    success   false   success   skipped skipped skipped skipped skipped skipped
+verdict fail "one failure"                success   true    success   success failure success success success success
+verdict fail "one failure, code=false"    success   false   success   skipped failure skipped skipped skipped skipped
+verdict fail "one cancelled"              success   true    success   success success success success cancelled success
+verdict fail "one cancelled, code=false"  success   false   success   cancelled skipped skipped skipped skipped skipped
+verdict fail "skipped with code=true"     success   true    success   success skipped success success success success
+verdict fail "changes failed"             failure   true    success   success success success success success success
+verdict fail "changes skipped"            skipped   false   success   skipped skipped skipped skipped skipped skipped
+verdict fail "empty changes"              ""        true    success   success success success success success success
+verdict fail "lint failed"                success   true    failure   success success success success success success
+verdict fail "lint skipped, code=false"   success   false   skipped   skipped skipped skipped skipped skipped skipped
+verdict fail "empty lint"                 success   true    ""        success success success success success success
+verdict fail "empty code"                 success   ""      success   success success success success success success
+verdict fail "unknown code"               success   yes     success   success success success success success success
+verdict fail "unknown result"             success   true    success   success maybe success success success success
+verdict fail "unknown result, code=false" success   false   success   skipped maybe skipped skipped skipped skipped
+verdict fail "empty result"               success   true    success   success "" success success success success
+verdict fail "empty result, code=false"   success   false   success   "" skipped skipped skipped skipped skipped
 verdict fail "no arguments"
 verdict fail "no code"                    success
-verdict fail "no job results"             success   true
-verdict fail "one result omitted"         success   true    success success success success
-verdict fail "one omitted, code=false"    success   false   skipped skipped skipped skipped
-verdict fail "one result too many"        success   true    success success success success success success
+verdict fail "no lint"                    success   true
+verdict fail "no job results"             success   true    success
+verdict fail "one result omitted"         success   true    success   success success success success success
+verdict fail "one omitted, code=false"    success   false   success   skipped skipped skipped skipped skipped
+verdict fail "one result too many"        success   true    success   success success success success success success success
 
 # The job keys under `jobs:`. A line at that depth which is not a plain key
 # prints as "?", so the comparison below fails instead of missing a job.
@@ -64,12 +68,12 @@ wired() {
     jobs="$(jobs_of "$1" | grep -vx 'ci-ok' | sort)"
     needs="$(printf '%s\n' "$block" | sed -n 's/^    needs: \[\(.*\)\]$/\1/p' | tr -d ' ' | tr ',' '\n' | sort)"
     [ -n "$jobs" ] && [ "$jobs" = "$needs" ] \
-        || echo "ci-ok needs [$(echo $needs)], the other jobs are [$(echo $jobs)]"
+        || echo "ci-ok needs [${needs//$'\n'/ }], the other jobs are [${jobs//$'\n'/ }]"
     # Without a YAML comment: an argument written there is never passed.
     run="$(printf '%s\n' "$block" | sed -n 's|^ *run: tools/ci/ci-ok\.sh ||p' | sed 's/[[:space:]]#.*//')"
-    # The script reads `changes` first and its `code` output second.
+    # The script reads `changes`, its `code` output and `lint` first, in that order.
     want=""
-    for var in 'needs\.changes\.result' 'needs\.changes\.outputs\.code'; do
+    for var in 'needs\.changes\.result' 'needs\.changes\.outputs\.code' 'needs\.lint\.result'; do
         var="$(printf '%s\n' "$block" | sed -n "s/^ *\([A-Z_]*\): \${{ $var }}$/\1/p")"
         want="$want\"\$${var:-?}\" "
     done
@@ -89,8 +93,8 @@ why="$(wired "$WORKFLOW")"
 
 # The script takes exactly as many results as the workflow has build jobs.
 # shellcheck disable=SC2046 # one argument per job
-verdict pass "one result per job of ci.yml" success true \
-    $(jobs_of "$WORKFLOW" | grep -vxE 'changes|ci-ok' | sed 's/.*/success/')
+verdict pass "one result per job of ci.yml" success true success \
+    $(jobs_of "$WORKFLOW" | grep -vxE 'changes|lint|ci-ok' | sed 's/.*/success/')
 
 # The wiring check must bite: a job nobody listed, and an argument that is only
 # in a comment.
@@ -101,6 +105,7 @@ case "$(wired "$broken")" in
     *"the other jobs are"*extra*) ;;
     *) fail "an extra job in the workflow was not reported" ;;
 esac
+# shellcheck disable=SC2016 # sed matches the literal $WINDOWS
 sed '/run: tools\/ci\/ci-ok/s/ "\$WINDOWS"/ # "$WINDOWS"/' "$WORKFLOW" >"$broken" || exit 1
 case "$(wired "$broken")" in
     *"result of windows"*) ;;

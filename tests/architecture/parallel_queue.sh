@@ -2,6 +2,8 @@
 # Tests of tools/queue with several sessions, on a throwaway repository. `claim`
 # and `ready` are the real tools/factory; gh, claude, pr-wait and gate are stubs
 # over one JSON model of the repository. GitHub is never reached.
+# The test rows are functions run by name.
+# shellcheck disable=SC2329
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -162,6 +164,7 @@ unset CLAUDE_PID FACTORY_OWNER_PID FACTORY_ROOT QUEUE_NO_AUTOMERGE QUEUE_CLAUDE_
 [ "$(command -v claude)" = "$WORK/bin/claude" ] || { echo "FAIL claude is not stubbed"; exit 1; }
 
 # pr-wait and gate as stubs; everything else is the real factory.
+# shellcheck disable=SC2016 # the stub expands when it runs
 STUB_FACTORY='#!/bin/bash
 real="$(dirname "$0")/factory.real"
 case "$1" in
@@ -198,6 +201,7 @@ world() {
     : >"$FIX/events"; : >"$FIX/log"
 }
 # open_pr <issue>: a PR that exists before the queue starts, attested.
+# shellcheck disable=SC2016 # jq variables, not shell
 open_pr() {
     edit --argjson n "$1" '.prs += [{number: ($n + 100), headRefName: "task/\($n)-x", state: "OPEN",
         mergeStateStatus: "CLEAN", headRefOid: "head\($n)", isCrossRepository: false, closingIssuesReferences: []}]'
@@ -442,6 +446,7 @@ claimed_by_another_session_is_left_alone() {
     open_pr 1
     sleep 300 >/dev/null 2>&1 &
     local other=$!
+    # shellcheck disable=SC2015 # either failed claim must stop the row
     FACTORY_OWNER_PID=$other "$Q/tools/factory" claim 1 >/dev/null &&
         FACTORY_OWNER_PID=$other "$Q/tools/factory" claim 3 >/dev/null || { kill "$other"; return 1; }
     queue -j 2
@@ -486,6 +491,7 @@ interrupt_stops_every_session() {
     wait "$pid"; RC=$?
     is 130 || return 1
     local p survivors=""
+    # shellcheck disable=SC2013 # one pid per line, a word each
     for p in $(cat "$FIX/children"); do
         ! kill -0 "$p" 2>/dev/null || { kill "$p"; survivors="$survivors $p"; }
     done

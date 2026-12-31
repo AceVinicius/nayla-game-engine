@@ -43,6 +43,7 @@ done
 
 # Some gh builds add hint lines to stdout and stderr; factory filters the same
 # ones. Everything else gets through, on its own stream; the status is gh's.
+# shellcheck disable=SC2016 # backticks in the pattern are literal
 HINTS='^(hint: if you need to wait|    gh event listen|  - (It prints the first event|Add `--timeout`|Events carry no details|It misses changes|See `gh event listen|Event subscriptions are in preview))'
 unhint() { grep -vE "$HINTS" || true; }
 gh_q() { { gh "$@" 2>&1 1>&3 3>&- | unhint >&2; } 3>&1 | unhint; }
@@ -101,6 +102,7 @@ spawn() {
     JOBS="$JOBS $pid" KIND[pid]="$kind" JPR[pid]="$pr" JISSUE[pid]="$issue" LOG[pid]="$log"
 }
 
+# shellcheck disable=SC2329 # passed by name
 session() {
     # The session must name itself as the owner of its claims, not us.
     cd "$PROJECT_DIR" || return 2
@@ -222,7 +224,7 @@ evaluate() {
 
 # Brings a PR that is behind main up to date; its checks then run again.
 update_branch() {
-    local pr="$1" head="$2" view i
+    local pr="$1" head="$2" view
     if [ "${STATE[pr]}" = auto ]; then
         # One at a time: a second one would only fall behind again.
         [ -z "$TRAIN" ] || [ "$TRAIN" = "$pr" ] || return 0
@@ -237,7 +239,7 @@ update_branch() {
         return 0
     fi
     # The update is asynchronous; pr-wait must not judge the old head.
-    for i in $(seq 1 30); do
+    for _ in $(seq 1 30); do
         view="$(pr_view "$pr")" || view=""
         case "$view" in
             "OPEN DIRTY "*|"MERGED "*|"CLOSED "*) return 0 ;;
@@ -258,7 +260,7 @@ merge() {
         return
     fi
     if gh_q pr merge "$pr" --repo "$REPO" --squash --match-head-commit "${GATE_OUT##*gate: auto }"; then
-        settle "$pr" done
+        settle "$pr" "done"
         say "PR $pr auto-merged: https://github.com/$REPO/pull/$pr"
         return
     fi
@@ -302,7 +304,7 @@ step_pr() {
     [ -n "$view" ] || { unseen "$pr" "cannot read it"; return 0; }
     read -r state mss head <<<"$view"
     case "$state" in
-        MERGED) settle "$pr" done; say "PR $pr merged"; return ;;
+        MERGED) settle "$pr" "done"; say "PR $pr merged"; return ;;
         CLOSED) problem "$pr" "it was closed without a merge"; return ;;
         OPEN) ;;
         *) return ;;
@@ -334,7 +336,7 @@ step_pr() {
             fi ;;
         :*)
             # The claim stays until pr-wait is judged.
-            STATE[pr]=wait
+            STATE[pr]="wait"
             spawn wait "$pr" "${ISSUE[pr]:--}" "wait-$pr" "$FACTORY" pr-wait "$pr"
             return ;;
         fix:*|conflict:*|review:*)
@@ -345,7 +347,7 @@ step_pr() {
                 [ "${STATE[pr]}" != fix ] || FIXED[pr]=1
                 STATE[pr]=""
             elif [ "$LIMITED" = 1 ]; then
-                settle "$pr" done
+                settle "$pr" "done"
             fi
             return ;;
         auto:BEHIND|owner:BEHIND) update_branch "$pr" "$head" ;;
@@ -414,6 +416,7 @@ scan() {
     [ "$HALT" = 0 ] && [ "$RUNNING" -lt "$PARALLEL" ] || return 0
     ready="$("$FACTORY" ready)" && goals="$("$FACTORY" ready --goals)" || return 1
     while read -r n _; do
+        # shellcheck disable=SC2015 # continue unless all three hold
         [[ "$n" =~ ^[1-9][0-9]*$ ]] && [ "${TRIED[n]:-}" != 1 ] && ! busy - "$n" || continue
         [ "$RUNNING" -lt "$PARALLEL" ] || break
         BEFORE[n]="$(open_issues)" || return 1
@@ -432,10 +435,11 @@ pending() {
     return 1
 }
 
+# shellcheck disable=SC2329 # run by the EXIT trap
 kill_jobs() {
-    local pid i alive
+    local pid alive
     for pid in $JOBS; do kill -TERM -- "-$pid" 2>/dev/null; done
-    for i in $(seq 1 50); do
+    for _ in $(seq 1 50); do
         alive=0
         for pid in $JOBS; do ! kill -0 -- "-$pid" 2>/dev/null || alive=1; done
         [ "$alive" = 1 ] || break
