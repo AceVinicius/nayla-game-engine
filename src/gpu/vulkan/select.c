@@ -35,7 +35,8 @@ GpuCapabilities gpu_vk_capabilities(const GpuVkAdapterRecord *record, bool prese
     return (GpuCapabilities){
         .max_buffer_size = record->max_buffer_size > INT64_MAX ? INT64_MAX : record->max_buffer_size,
         .max_texture_dimension_2d = record->max_image_dimension_2d / DIMENSION_STEP * DIMENSION_STEP,
-        .flags = present ? GPU_CAPABILITY_PRESENT : 0,
+        /* GPU-100: of the three formats, SPIR-V. */
+        .flags = GPU_CAPABILITY_SHADER_SPIRV | (present ? GPU_CAPABILITY_PRESENT : 0),
     };
 }
 

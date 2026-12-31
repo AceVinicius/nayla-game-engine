@@ -103,8 +103,8 @@ static int no_limits(void) {
 static int capabilities(void) {
     GpuVkAdapterRecord record = suitable();
     GpuCapabilities got = gpu_vk_capabilities(&record, false);
-    CHECK(got.max_buffer_size == 1u << 30 && got.max_texture_dimension_2d == 16384 && got.flags == 0, "plain");
-    CHECK(gpu_vk_capabilities(&record, true).flags == GPU_CAPABILITY_PRESENT, "present");
+    CHECK(got.max_buffer_size == 1u << 30 && got.max_texture_dimension_2d == 16384 && got.flags == GPU_CAPABILITY_SHADER_SPIRV, "plain");
+    CHECK(gpu_vk_capabilities(&record, true).flags == (GPU_CAPABILITY_SHADER_SPIRV | GPU_CAPABILITY_PRESENT), "present");
     record.max_buffer_size = UINT64_MAX;
     record.max_image_dimension_2d = 16447;
     got = gpu_vk_capabilities(&record, false);

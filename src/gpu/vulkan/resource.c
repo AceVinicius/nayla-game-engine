@@ -57,9 +57,11 @@ static void release_buffer(GpuBuffer *buffer) {
 
 static EngineResult build_buffer(GpuBuffer *buffer) {
     GpuDevice *device = buffer->device;
+    const bool upload = buffer->usage == GPU_BUFFER_USAGE_VERTEX;
     const VkBufferCreateInfo info = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
                                      .size = buffer->size,
-                                     .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                     .usage = upload ? VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+                                                     : VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                      .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
     VkResult driver = vkCreateBuffer(device->vk, &info, NULL, &buffer->vk);
     if (driver != VK_SUCCESS) {
@@ -69,10 +71,11 @@ static EngineResult build_buffer(GpuBuffer *buffer) {
     VkMemoryRequirements requirements;
     vkGetBufferMemoryRequirements(device->vk, buffer->vk, &requirements);
     VkMemoryPropertyFlags flags = 0;
-    /* Cached: the CPU reads it. */
-    const EngineResult result =
-        allocate(device, &requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
-                 VK_MEMORY_PROPERTY_HOST_CACHED_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &buffer->memory, &flags);
+    /* Cached: the CPU reads a readback buffer. It only writes an upload one. */
+    const EngineResult result = allocate(
+        device, &requirements, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+        (upload ? 0u : VK_MEMORY_PROPERTY_HOST_CACHED_BIT) | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &buffer->memory,
+        &flags);
     if (result != ENGINE_RESULT_SUCCESS) {
         return result;
     }
@@ -86,9 +89,8 @@ EngineResult gpu_buffer_create(GpuBuffer **out, GpuDevice *device, const EngineA
     if (device) {
         gpu_vk_device_flush_messages(device);
     }
-    /* The one pair of part 1 (GPU-040). */
     if (!out || !device || !gpu_allocator_is_usable(allocator) || !desc || desc->size == 0 ||
-        desc->usage != GPU_BUFFER_USAGE_COPY_DESTINATION || desc->memory != GPU_MEMORY_READBACK) {
+        !gpu_buffer_pair_ok(desc)) {
         return ENGINE_RESULT_INVALID_ARGUMENT;
     }
     if (device->lost || desc->size > device->capabilities.max_buffer_size) {
@@ -102,6 +104,7 @@ EngineResult gpu_buffer_create(GpuBuffer **out, GpuDevice *device, const EngineA
     buffer->allocator = allocator;
     buffer->device = device;
     buffer->size = desc->size;
+    buffer->usage = desc->usage;
 
     const EngineResult result = build_buffer(buffer);
     if (result != ENGINE_RESULT_SUCCESS) {
@@ -212,7 +215,7 @@ static EngineResult build_texture(GpuTexture *texture) {
     const VkImageCreateInfo info = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .imageType = VK_IMAGE_TYPE_2D,
-        .format = desc->format == GPU_FORMAT_RGBA8_UNORM ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B8G8R8A8_UNORM,
+        .format = gpu_vk_format(desc->format),
         .extent = {desc->width, desc->height, 1},
         .mipLevels = 1,
         .arrayLayers = 1,

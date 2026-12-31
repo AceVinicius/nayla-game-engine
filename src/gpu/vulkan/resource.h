@@ -13,9 +13,15 @@ struct GpuBuffer {
     VkBuffer vk;
     VkDeviceMemory memory;
     uint64_t size;   /* the caller's */
+    uint32_t usage;  /* GPU_BUFFER_USAGE_*, one of them */
     bool coherent;   /* false: flushed at unmap, invalidated at map (GPU-062) */
     bool mapped;     /* GPU-041: one mapping at a time */
 };
+
+/* `format` is one of the two of GpuFormat that exist. */
+static inline VkFormat gpu_vk_format(int32_t format) {
+    return format == GPU_FORMAT_RGBA8_UNORM ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_B8G8R8A8_UNORM;
+}
 
 struct GpuTexture {
     const EngineAllocator *allocator;

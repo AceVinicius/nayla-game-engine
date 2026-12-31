@@ -89,7 +89,7 @@
 #include "src/core/allocator.h"
 #include "src/core/logging.h"
 
-/* docs/spec/core/gpu.md, part 1. The GPU-0xx rules there define every function;
+/* docs/spec/core/gpu.md, parts 1 and 2. The GPU-0xx rules there define every function;
  * all of them are THREAD_AFFINE to the platform thread (GPU-012). */
 
 /* Forward declaration only: native.h is never included here (PLATFORM-093). */
@@ -104,23 +104,32 @@ typedef struct GpuTexture GpuTexture;
 typedef struct GpuCommandBuffer GpuCommandBuffer;
 typedef struct GpuSurface GpuSurface;
 typedef struct GpuSwapchain GpuSwapchain;
+typedef struct GpuShader GpuShader;
+typedef struct GpuPipeline GpuPipeline;
 
 /* Flags are uint32_t. Enums are stored in structs as int32_t. */
 #define GPU_INSTANCE_VALIDATION            (1u << 0)
 #define GPU_CAPABILITY_PRESENT             (1u << 0)
+#define GPU_CAPABILITY_SHADER_SPIRV        (1u << 1)
+#define GPU_CAPABILITY_SHADER_DXIL         (1u << 2)
+#define GPU_CAPABILITY_SHADER_METALLIB     (1u << 3)
 #define GPU_BUFFER_USAGE_COPY_DESTINATION  (1u << 0)
+#define GPU_BUFFER_USAGE_VERTEX            (1u << 1)
 #define GPU_TEXTURE_USAGE_RENDER_TARGET    (1u << 0)
 #define GPU_TEXTURE_USAGE_COPY_SOURCE      (1u << 1)
 
 #define GPU_ADAPTER_NAME_SIZE        256u
 #define GPU_COPY_ROW_ALIGNMENT       256u
 #define GPU_COPY_OFFSET_ALIGNMENT    512u
+#define GPU_SHADER_MAX_SIZE          (16u << 20)   /* bytes */
+#define GPU_VERTEX_MAX_ATTRIBUTES    16u
+#define GPU_VERTEX_MAX_STRIDE        2048u         /* bytes */
 
 typedef enum GpuAdapterType {
     GPU_ADAPTER_TYPE_UNKNOWN = 0, GPU_ADAPTER_TYPE_DISCRETE = 1, GPU_ADAPTER_TYPE_INTEGRATED = 2,
     GPU_ADAPTER_TYPE_VIRTUAL = 3, GPU_ADAPTER_TYPE_CPU = 4
 } GpuAdapterType;
-typedef enum GpuMemory        { GPU_MEMORY_NONE = 0, GPU_MEMORY_READBACK = 1 } GpuMemory;
+typedef enum GpuMemory        { GPU_MEMORY_NONE = 0, GPU_MEMORY_READBACK = 1, GPU_MEMORY_UPLOAD = 2 } GpuMemory;
 typedef enum GpuFormat        { GPU_FORMAT_NONE = 0, GPU_FORMAT_RGBA8_UNORM = 1, GPU_FORMAT_BGRA8_UNORM = 2 } GpuFormat;
 typedef enum GpuTextureState  {
     GPU_TEXTURE_STATE_NONE = 0, GPU_TEXTURE_STATE_PRESENT = 1,
@@ -130,6 +139,16 @@ typedef enum GpuSwapchainStatus {
     GPU_SWAPCHAIN_STATUS_NONE = 0, GPU_SWAPCHAIN_STATUS_READY = 1,
     GPU_SWAPCHAIN_STATUS_RECONFIGURE = 2, GPU_SWAPCHAIN_STATUS_SKIPPED = 3
 } GpuSwapchainStatus;
+
+typedef enum GpuShaderFormat {
+    GPU_SHADER_FORMAT_NONE = 0, GPU_SHADER_FORMAT_SPIRV = 1,
+    GPU_SHADER_FORMAT_DXIL = 2, GPU_SHADER_FORMAT_METALLIB = 3
+} GpuShaderFormat;
+typedef enum GpuShaderStage  { GPU_SHADER_STAGE_NONE = 0, GPU_SHADER_STAGE_VERTEX = 1, GPU_SHADER_STAGE_FRAGMENT = 2 } GpuShaderStage;
+typedef enum GpuVertexFormat {
+    GPU_VERTEX_FORMAT_NONE = 0, GPU_VERTEX_FORMAT_FLOAT32X2 = 1,
+    GPU_VERTEX_FORMAT_FLOAT32X3 = 2, GPU_VERTEX_FORMAT_FLOAT32X4 = 3
+} GpuVertexFormat;
 
 typedef struct GpuAdapterInfo {
     char name[GPU_ADAPTER_NAME_SIZE];
@@ -147,6 +166,25 @@ typedef struct GpuTextureToBufferCopy {
     uint32_t x, y, width, height, bytes_per_row, reserved;   /* reserved: 0 */
 } GpuTextureToBufferCopy;
 typedef struct GpuSwapchainInfo { uint32_t width, height; int32_t format; } GpuSwapchainInfo;
+typedef struct GpuShaderDesc {
+    const uint8_t *code;     /* the bytes of one shader; borrowed for the call */
+    size_t code_size;        /* bytes */
+    int32_t format;          /* GpuShaderFormat */
+    int32_t stage;           /* GpuShaderStage */
+} GpuShaderDesc;
+typedef struct GpuVertexAttribute {
+    uint32_t location;       /* < GPU_VERTEX_MAX_ATTRIBUTES, unique */
+    int32_t format;          /* GpuVertexFormat */
+    uint32_t offset;         /* bytes from the start of the vertex */
+} GpuVertexAttribute;
+typedef struct GpuGraphicsPipelineDesc {
+    const GpuShader *vertex_shader, *fragment_shader;  /* borrowed for the call */
+    const GpuVertexAttribute *attributes;              /* borrowed for the call */
+    uint32_t attribute_count;                          /* 1 .. GPU_VERTEX_MAX_ATTRIBUTES */
+    uint32_t vertex_stride;                            /* bytes */
+    int32_t color_format;                              /* GpuFormat of the pass */
+    uint32_t reserved;                                 /* 0 */
+} GpuGraphicsPipelineDesc;
 
 ENGINE_NODISCARD EngineResult gpu_instance_create(GpuInstance **out, const EngineAllocator *allocator, const EngineLogger *logger, uint32_t flags);
 void         gpu_instance_destroy(GpuInstance *instance);
@@ -169,6 +207,11 @@ void         gpu_buffer_unmap(GpuBuffer *buffer);
 ENGINE_NODISCARD EngineResult gpu_texture_create(GpuTexture **out, GpuDevice *device, const EngineAllocator *allocator, const GpuTextureDesc *desc);
 void         gpu_texture_destroy(GpuTexture *texture);
 
+ENGINE_NODISCARD EngineResult gpu_shader_create(GpuShader **out, GpuDevice *device, const EngineAllocator *allocator, const GpuShaderDesc *desc);
+void         gpu_shader_destroy(GpuShader *shader);
+ENGINE_NODISCARD EngineResult gpu_graphics_pipeline_create(GpuPipeline **out, GpuDevice *device, const EngineAllocator *allocator, const GpuGraphicsPipelineDesc *desc);
+void         gpu_pipeline_destroy(GpuPipeline *pipeline);
+
 ENGINE_NODISCARD EngineResult gpu_command_buffer_create(GpuCommandBuffer **out, GpuDevice *device, const EngineAllocator *allocator);
 void         gpu_command_buffer_destroy(GpuCommandBuffer *cmd);
 ENGINE_NODISCARD EngineResult gpu_cmd_begin(GpuCommandBuffer *cmd);
@@ -177,6 +220,10 @@ ENGINE_NODISCARD EngineResult gpu_cmd_transition_texture(GpuCommandBuffer *cmd, 
 ENGINE_NODISCARD EngineResult gpu_cmd_begin_render_pass(GpuCommandBuffer *cmd, const GpuRenderPassDesc *desc);
 ENGINE_NODISCARD EngineResult gpu_cmd_end_render_pass(GpuCommandBuffer *cmd);
 ENGINE_NODISCARD EngineResult gpu_cmd_copy_texture_to_buffer(GpuCommandBuffer *cmd, const GpuTextureToBufferCopy *copy);
+
+ENGINE_NODISCARD EngineResult gpu_cmd_bind_pipeline(GpuCommandBuffer *cmd, GpuPipeline *pipeline);
+ENGINE_NODISCARD EngineResult gpu_cmd_bind_vertex_buffer(GpuCommandBuffer *cmd, GpuBuffer *buffer, uint64_t offset);
+ENGINE_NODISCARD EngineResult gpu_cmd_draw(GpuCommandBuffer *cmd, uint32_t vertex_count);
 
 ENGINE_NODISCARD EngineResult gpu_queue_submit(GpuQueue *queue, GpuCommandBuffer *cmd, uint64_t *out_value);
 ENGINE_NODISCARD EngineResult gpu_queue_wait(GpuQueue *queue, uint64_t value, uint64_t timeout_ns, bool *out_reached);

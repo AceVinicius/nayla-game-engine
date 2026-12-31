@@ -15,7 +15,7 @@ endforeach()
 # ADR-013 Decision 5: a test that needs a GPU is registered only when
 # NAYLA_GPU_BACKEND is a real backend, so a none build has nothing to skip.
 if(NOT NAYLA_GPU_BACKEND STREQUAL "none")
-  foreach(_name IN ITEMS instance device resources offscreen)
+  foreach(_name IN ITEMS instance device resources offscreen triangle)
     add_executable(test_gpu_${_name} ${_name}.c)
     nayla_target_warnings(test_gpu_${_name})
     target_link_libraries(test_gpu_${_name} PRIVATE engine_gpu)
