@@ -162,6 +162,8 @@ EngineResult gpu_device_create(GpuDevice **out, GpuAdapter *adapter, const Engin
     memset(device, 0, sizeof *device);
     device->allocator = allocator;
     device->instance = instance;
+    device->physical_device = adapter->physical_device;
+    device->queue_family = family;
 
     bool present = false;
     const EngineResult result = create_vk_device(device, adapter, family, &present);

@@ -1,17 +1,10 @@
-/* The entry points that need a device, a surface or a swapchain: no SDK and no
+/* The entry points that need a device or a swapchain: no SDK and no
  * OS header. Without such an object every function follows its NULL rule
  * (GPU-014, GPU-015). engine_gpu_none (ADR-013 Decision 3, GPU-026) is this
- * file, device.c and instance.c; engine_gpu_vulkan shares this file while its
- * own are stubs. */
+ * file, surface.c, device.c and instance.c; engine_gpu_vulkan shares this file
+ * while its own are stubs. */
 
 #include "src/gpu/args.h"
-
-EngineResult gpu_device_can_present(const GpuDevice *device, const GpuSurface *surface, bool *out) {
-    (void)device;
-    (void)surface;
-    GPU_RESET(out, false);
-    return ENGINE_RESULT_INVALID_ARGUMENT;
-}
 
 EngineResult gpu_buffer_create(GpuBuffer **out, GpuDevice *device, const EngineAllocator *allocator, const GpuBufferDesc *desc) {
     GPU_RESET(out, NULL);
@@ -100,18 +93,6 @@ EngineResult gpu_queue_submit(GpuQueue *queue, GpuCommandBuffer *cmd, uint64_t *
     (void)cmd;
     GPU_RESET(out_value, 0);
     return ENGINE_RESULT_INVALID_ARGUMENT;
-}
-
-EngineResult gpu_surface_create(GpuSurface **out, GpuInstance *instance, const EngineAllocator *allocator, const PlatformWindow *window) {
-    GPU_RESET(out, NULL);
-    (void)instance;
-    (void)allocator;
-    (void)window;
-    return ENGINE_RESULT_INVALID_ARGUMENT;
-}
-
-void gpu_surface_destroy(GpuSurface *surface) {
-    (void)surface;
 }
 
 EngineResult gpu_swapchain_create(GpuSwapchain **out, GpuDevice *device, const EngineAllocator *allocator, GpuSurface *surface) {

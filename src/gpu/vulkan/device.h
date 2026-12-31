@@ -16,6 +16,8 @@ struct GpuDevice {
     const EngineAllocator *allocator;
     GpuInstance *instance; /* parent; its logger and queued messages (GPU-013) */
     VkDevice vk;
+    VkPhysicalDevice physical_device; /* and the family of `queue`, for surface queries */
+    uint32_t queue_family;
     GpuQueue queue;
     GpuCapabilities capabilities;
     bool lost; /* GPU-016: sticky, set only by gpu_vk_device_set_lost */
