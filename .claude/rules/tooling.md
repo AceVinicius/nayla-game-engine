@@ -14,11 +14,15 @@ Use `tools/factory` for routine operations:
 - `pr-comments <pr>`: threads to answer or fix.
 - `pr-answer <pr> <id> fixed <sha>|declined "<reason>" ...`: reply to and resolve Copilot threads.
 - `issue <n>`: title, state, body of an owner's issue, warns on criteria without `Proof:`; use instead of `gh issue view`.
+- `issues`: number, state, labels and title of every issue of the owner.
+- `propose <title> <body-file|->`: create a `proposed` issue (`rules/tasks.md` § Audits); refused at 3 open ones, on a title already used, or when the list cannot be read. The body needs `## Acceptance` with `Proof:` and `## Dependencies`. `propose --room`: how many more (exit 3: none).
 - `claim|release <n>`: this session's local lock on issue `n`, shared by all worktrees; exit 3: another live session holds it. A dead session's claim can be taken. The owner is `CLAUDE_PID` (in a terminal, set it per command, never `export` it: `FACTORY_OWNER_PID=$$ tools/factory claim 7`).
 - `ready [--goals]`: issues that can start now (dependencies closed, no open PR, unclaimed), best first; `--goals`: goals due for their check. Anything unknown is not ready.
 - `cleanup`: delete local branches that are all on `origin/main` or in the head of a merged PR (not `main`, not checked out); prints each hash, keeps the rest; exit 1 if something could not be checked.
 - `usage [--days N]`: token use and active time per session and subagent of this checkout and its worktrees, from the local transcripts (default 3 days); `!` marks a context over budget. Read-only, prints no prompt text; needs python3.
 - `status`: build directories, generator, branch.
+
+`tools/audit <role>` (`--install`/`--uninstall`: weekly macOS LaunchAgent, owner runs it): a read-only headless session on origin/main; skips if main is unchanged, the cap is reached or an audit runs. Logs in `.git/audit-logs/`.
 
 `tools/queue [-j N] [max-sessions]` (the owner runs it): logs in `.git/queue-logs/`. It keeps open PRs up to date with `main`; an updated PR needs a new second review.
 

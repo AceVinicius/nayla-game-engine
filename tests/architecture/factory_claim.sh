@@ -181,6 +181,18 @@ ready_none_line_with_a_blocker_is_not_ready() {
         grep -q "issue $n skipped" "$FIX/err" || { fail "issue $n skipped without a word"; return 1; }
     done
 }
+# An issue labelled `proposed` is not approved (rules/tasks.md § Audits).
+ready_never_lists_proposed() {
+    world
+    jq 'map(if .number == 11 or .number == 20 then .labels = [{name: "proposed"}] else . end)' \
+        "$FIX/issues.json" >"$FIX/tmp" && mv "$FIX/tmp" "$FIX/issues.json" || return 1
+    listed ready; want "23 12 " || return 1
+    listed ready --goals; want "" || return 1
+    # A rejected proposal is not a finished task of the goal.
+    world
+    echo '[{"number":1,"labels":[{"name":"proposed"}]}]' >"$FIX/closed.20.json"
+    listed ready --goals; want ""
+}
 ready_unknown_is_not_ready() {
     local f
     world

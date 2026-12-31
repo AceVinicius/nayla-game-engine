@@ -109,6 +109,7 @@ reset; alter pr '.baseRefName = "dev"'; owned "base" "base is not main"
 reset; alter pr '.headRefName = "chore/x"'; owned "chore" "branch is not task"
 reset; alter pr '.labels = [{name: "owner-review"}]'; owned "PR label" "labelled owner-review"
 reset; alter issue '.labels = [{name: "owner-review"}]'; owned "issue label" "labelled owner-review"
+reset; alter issue '.labels = [{name: "proposed"}]'; owned "unapproved issue" "labelled proposed"
 reset; alter issue '.body = "## Acceptance\n- [ ] a"'; owned "no proof" "without Proof"
 reset; echo '[]' >"$FIX/statuses.json"; owned "no review" "no second review"
 expect "class skips the review" 0 "gate: auto" gate 5 --class

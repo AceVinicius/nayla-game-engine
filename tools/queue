@@ -155,7 +155,8 @@ start_session() {
 
 open_issues() {
     gh_q issue list --repo "$REPO" --author "$OWNER" --state open --limit 500 \
-        --json number -q '[.[].number] | sort | map(tostring) | join(" ")'
+        --json number,labels -q '[.[] | select(any(.labels[]?; .name == "proposed") | not) | .number]
+            | sort | map(tostring) | join(" ")'
 }
 
 # Our open task PRs, "<number> <branch>". Fork branches are never ours.

@@ -1,0 +1,144 @@
+#!/bin/bash
+# audit: a headless, read-only Claude session that looks for work and files it as
+# `proposed` issues (rules/tasks.md § Audits). It runs on origin/main in its own
+# temporary worktree and never touches this checkout.
+#
+# usage: tools/audit <role>              run now
+#        tools/audit --install <role>    run weekly (macOS LaunchAgent)
+#        tools/audit --uninstall <role>
+# A new role: add it to ROLES and write .claude/skills/audit-<role>/SKILL.md.
+# Logs in <git dir>/audit-logs. Exit: 0 done or skipped, 1 the audit failed, 2 error.
+
+set -uo pipefail
+
+PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+FACTORY="$PROJECT_DIR/tools/factory"
+ROLES="qa"
+
+say() { echo "audit: $*"; }
+die() { say "$*" >&2; exit 2; }
+usage() { die "usage: tools/audit [--install|--uninstall] <role> (roles: $ROLES)"; }
+
+mode=run
+case "${1:-}" in
+    --install) mode=install; shift ;;
+    --uninstall) mode=uninstall; shift ;;
+esac
+[ $# -eq 1 ] && [[ "$1" =~ ^[a-z]+$ ]] && [[ " $ROLES " == *" $1 "* ]] || usage
+role="$1"
+
+COMMON="$(git -C "$PROJECT_DIR" rev-parse --path-format=absolute --git-common-dir)" || die "not a git checkout"
+LOGS="$COMMON/audit-logs" STATE="$COMMON/audit"
+
+xml() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+
+# The LaunchAgent runs the main checkout: a linked worktree may be removed.
+schedule() {
+    [ "$(uname -s)" = Darwin ] \
+        || die "--$mode needs macOS (launchd); on this host, schedule 'tools/audit $role' yourself"
+    local label="com.nayla.audit-$role" main="${COMMON%/.git}" domain
+    local plist="$HOME/Library/LaunchAgents/$label.plist"
+    domain="gui/$(id -u)" || die "cannot read the user id"
+    if [ "$mode" = uninstall ]; then
+        # bootout fails when the job is not loaded, which is fine.
+        launchctl bootout "$domain/$label" 2>/dev/null
+        rm -f "${plist:?}" || die "cannot remove $plist"
+        say "$label uninstalled"
+        return 0
+    fi
+    [ -x "$main/tools/audit" ] || die "no tools/audit in $main: update that checkout first"
+    # launchd's PATH has none of these.
+    local tool found dir path=""
+    for tool in claude gh git cmake; do
+        found="$(command -v "$tool")" || die "$tool is not on PATH; nothing installed"
+        dir="$(dirname "$found")"
+        [[ ":$path" == *":$dir:"* ]] || path+="$dir:"
+    done
+    path+="/usr/bin:/bin:/usr/sbin:/sbin"
+    mkdir -p "$(dirname "$plist")" "$LOGS" || die "cannot create directories"
+    local log
+    log="$(xml "$LOGS/launchd-$role.log")"
+    # Mondays 09:00; launchd runs a job missed during sleep on wake.
+    cat >"$plist" <<PLIST || die "cannot write $plist"
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>$label</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>$(xml "$main/tools/audit")</string>
+        <string>$role</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict><key>PATH</key><string>$(xml "$path")</string></dict>
+    <key>StartCalendarInterval</key>
+    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer></dict>
+    <key>StandardOutPath</key><string>$log</string>
+    <key>StandardErrorPath</key><string>$log</string>
+</dict>
+</plist>
+PLIST
+    launchctl bootout "$domain/$label" 2>/dev/null
+    launchctl bootstrap "$domain" "$plist" || { rm -f "${plist:?}"; die "launchctl could not load $label"; }
+    say "$label installed: Mondays 09:00, log $LOGS/launchd-$role.log"
+}
+[ "$mode" = run ] || { schedule; exit 0; }
+
+# What the session may do. Anything else is refused (dontAsk). The project's
+# allow rules (.claude/settings.json) also apply, so the writing ones are denied:
+# keep them in step (tests/architecture/audit.sh checks).
+ALLOWED=("Read(./**)" "Bash(tools/factory issues)" "Bash(tools/factory issue *)"
+    "Bash(tools/factory rule *)" "Bash(tools/factory propose *)")
+DENIED=(Edit Write NotebookEdit "mcp__*" "Bash(git *)" "Bash(gh *)")
+for cmd in check build test toc prove claim release gate attest pr-wait pr-answer cleanup; do
+    DENIED+=("Bash(tools/factory $cmd *)")
+done
+
+mkdir -p "$LOGS" "$STATE" || die "cannot create $LOGS"
+# One audit at a time; the claim of a dead process can be taken (tools/factory).
+export FACTORY_OWNER_PID=$$
+"$FACTORY" claim audit >/dev/null
+case $? in
+    0) ;;
+    3) say "skipped: another audit is running"; exit 0 ;;
+    *) die "cannot lock" ;;
+esac
+tree=""
+cleanup() {
+    [ -z "$tree" ] || git -C "$PROJECT_DIR" worktree remove --force "$tree" 2>/dev/null \
+        || rmdir "$tree" 2>/dev/null || say "could not remove the worktree $tree" >&2
+    "$FACTORY" release audit >/dev/null
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
+git -C "$PROJECT_DIR" fetch -q origin +refs/heads/main:refs/remotes/origin/main || die "cannot fetch origin/main"
+sha="$(git -C "$PROJECT_DIR" rev-parse --verify 'origin/main^{commit}')" || die "no origin/main"
+last="$(cat "$STATE/$role.sha" 2>/dev/null)"
+[ "$sha" != "$last" ] || { say "skipped: origin/main is unchanged since the last audit (${sha:0:7})"; exit 0; }
+"$FACTORY" propose --room >/dev/null
+case $? in
+    0) ;;
+    3) say "skipped: the cap of open proposed issues is reached"; exit 0 ;;
+    *) die "cannot tell how many proposals are open" ;;
+esac
+
+tree="$(mktemp -d)" || die "cannot create a temporary directory"
+git -C "$PROJECT_DIR" worktree add -q --detach "$tree" "$sha" || die "cannot check out $sha"
+[ -f "$tree/.claude/skills/audit-$role/SKILL.md" ] || die "origin/main has no audit-$role skill"
+log="$LOGS/$(date +%Y%m%d-%H%M%S)-$role.log"
+say "$role audit of ${sha:0:7} (log: $log)"
+# Project settings only: the user's own allow rules must not widen these.
+(cd "$tree" && env -u CLAUDE_PID -u FACTORY_OWNER_PID CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 \
+    claude -p "/audit-$role" --model sonnet --setting-sources project --permission-mode dontAsk \
+    --strict-mcp-config --max-turns 100 --tools "Read,Grep,Glob,Bash" \
+    --allowedTools "${ALLOWED[@]}" --disallowedTools "${DENIED[@]}") </dev/null >"$log" 2>&1
+rc=$?
+# Exit 0 alone does not say the audit ran; the skill's last line does.
+if [ "$rc" -ne 0 ] || ! grep -qE '^audit: done[[:space:]]*$' "$log"; then
+    say "failed (claude exit $rc), see $log" >&2
+    exit 1
+fi
+echo "$sha" >"$STATE/$role.sha" || die "cannot record the audited commit"
+say "done"

@@ -554,6 +554,80 @@ has_criteria() {
         END { exit !n }'
 }
 
+# Audit agents file issues only through `propose`: labelled `proposed`, which
+# means not approved until the owner removes it (rules/tasks.md § Audits).
+PROPOSED_CAP=3
+ISSUE_LIMIT=1000
+
+# "<number>|<state>|<labels>|<title>" for every issue of the owner. Fails when
+# the answer is unknown: gh failed, or the list may be cut at the limit.
+owner_issues() {
+    local out
+    out="$(gh_q issue list --repo "$REPO" --author "$OWNER" --state all --limit "$ISSUE_LIMIT" \
+        --json number,state,labels,title -q '"ok", (.[] | [(.number | tostring), .state,
+            ([.labels[].name] | join(",")), (.title | gsub("[[:cntrl:]]"; " "))] | join("|"))')" || return 1
+    [ "${out%%$'\n'*}" = ok ] && [ "$(grep -c . <<<"$out")" -le "$ISSUE_LIMIT" ] || return 1
+    sed 1d <<<"$out"
+}
+
+cmd_issues() {
+    [ $# -eq 0 ] || die "usage: factory issues"
+    local issues
+    issues="$(owner_issues)" || die "issues: cannot list issues"
+    awk -F'|' 'NF { t = $0; sub(/^[^|]*\|[^|]*\|[^|]*\|/, "", t); print "#" $1 " [" $2 "] [" $3 "] " t }' <<<"$issues"
+}
+
+# True if the body on stdin has a "## Dependencies" section that `ready` can read
+# (rules/tasks.md): only "None" or "- #N..." lines.
+has_dependencies() {
+    awk '{ sub(/\r$/, "") }
+        /^##? / { inside = tolower($0) ~ /^## +dependencies *$/; next }
+        inside && !/^[ \t]*$/ {
+            if (/^([-*+] +)?[Nn]one\.?[ \t]*$/ || /^[-*+] +#[0-9]/) n++; else bad = 1
+        }
+        END { exit bad || !n }'
+}
+
+# propose <title> <body-file|->: the only way an audit creates an issue.
+# propose --room: how many more may be proposed; exit 3 if none.
+cmd_propose() {
+    local usage='usage: factory propose (<title> <body-file|-> | --room)'
+    local title="" body="" issues open room url
+    if [ "${1:-}" = --room ]; then
+        [ $# -eq 1 ] || die "$usage"
+    else
+        [ $# -eq 2 ] && [[ "$2" = - || -f "$2" ]] || die "$usage"
+        [[ "$1" =~ [^[:space:]] && "$1" != *[$'\n\r|']* ]] || die "propose: the title must be one line, without '|'"
+        title="$1"
+        body="$(cat -- "$2")" || die "propose: cannot read the body"
+        has_criteria <<<"$body" && [ -z "$(warn_unproven <<<"$body")" ] \
+            || die "propose: the body needs '## Acceptance' checkboxes, each with 'Proof:'"
+        has_dependencies <<<"$body" || die "propose: the body needs '## Dependencies' with 'None' or '- #N' lines"
+    fi
+    issues="$(owner_issues)" || die "propose: cannot list issues, nothing created"
+    open="$(awk -F'|' '$2 == "OPEN" && index("," $3 ",", ",proposed,") { n++ } END { print n + 0 }' <<<"$issues")" \
+        || die "propose: cannot count the proposals"
+    room=$((PROPOSED_CAP > open ? PROPOSED_CAP - open : 0))
+    if [ -z "$title" ]; then
+        echo "$room"
+        [ "$room" -gt 0 ] || return 3
+        return 0
+    fi
+    [ "$room" -gt 0 ] || { echo "propose: refused, $open open proposed issues (cap $PROPOSED_CAP)"; return 3; }
+    # ENVIRON, not -v: awk would expand backslashes in the title.
+    if T="$title" awk '
+        function norm(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return tolower(s) }
+        { sub(/^[^|]*\|[^|]*\|[^|]*\|/, ""); if (norm($0) == norm(ENVIRON["T"])) found = 1 }
+        END { exit !found }' <<<"$issues"
+    then
+        die "propose: an issue already has this title, nothing created"
+    fi
+    url="$(gh_q issue create --repo "$REPO" --title "$title" --body "$body" --label proposed \
+        --assignee @me --project "Nayla Game Engine")" && [ -n "$url" ] \
+        || die "propose: gh issue create failed (does the label 'proposed' exist?)"
+    echo "$url"
+}
+
 # Sets GATE_SHA and GATE_REASONS (empty: eligible by content). Any failed query
 # exits 2: unknown is never eligible.
 gate_class() {
@@ -591,6 +665,7 @@ gate_class() {
             -q '.author.login + "|" + ([.labels[].name]|join(","))')" || die "cannot read issue $issue"
         [ "${info%%|*}" = "$OWNER" ] || reason "issue $issue is not the owner's"
         case ",${info#*|}," in *,owner-review,*) reason "issue $issue is labelled owner-review" ;; esac
+        case ",${info#*|}," in *,proposed,*) reason "issue $issue is labelled proposed (not approved)" ;; esac
         info="$(gh_q issue view "$issue" --repo "$REPO" --json body -q .body)" || die "cannot read issue $issue"
         has_criteria <<<"$info" || reason "issue $issue has no acceptance criteria"
         [ -z "$(warn_unproven <<<"$info")" ] || reason "issue $issue has criteria without Proof:"
@@ -835,10 +910,13 @@ claim_read() {
 }
 
 # claim <issue> / release <issue>. Exit 0 done, 3 another live session holds it.
+# The name `audit` in place of an issue is the one lock of tools/audit.
 cmd_claim() {
     local verb="$1" issue="${2:-}" tmp record
-    [[ "$issue" =~ ^0*([1-9][0-9]*)$ ]] || die "usage: factory $verb <issue-number>"
-    issue="${BASH_REMATCH[1]}"
+    if [ "$issue" != audit ]; then
+        [[ "$issue" =~ ^0*([1-9][0-9]*)$ ]] || die "usage: factory $verb <issue-number>"
+        issue="${BASH_REMATCH[1]}"
+    fi
     claim_setup
     [ -n "$MINE" ] || die "$verb: no live session process (CLAUDE_PID; in a terminal set FACTORY_OWNER_PID=\$\$)"
     record="$MINE"
@@ -866,7 +944,8 @@ unclaimed() { claim_read "$1"; [ "$HOLDER" = free ] || [ "$HOLDER" = dead ]; }
 # deps: issue numbers under "## Dependencies", or "?" if that section is missing
 # or has a line that is neither "None" nor a list item starting with "#N"
 # (rules/tasks.md says what a "None" line may hold).
-READY_JQ='def refs: [scan("#([0-9]+)") | .[0] | tonumber | tostring];
+READY_JQ='def approved: any(.labels[]?; .name == "proposed") | not;
+def refs: [scan("#([0-9]+)") | .[0] | tonumber | tostring];
 def none: test("^([-*+] +)?none *($|[.(])"; "i")
     and (test("(blocked|except|depends|after|requires|needs|until).*#[0-9]"; "i") | not);
 def section: reduce .[] as $line ({on: false, found: false, out: []};
@@ -876,13 +955,13 @@ def deps: section as $s | $s.out
     | if ($s.found | not) or length == 0
          or any(.[]; (none or test("^[ \t]*([-*+]|[0-9]+[.)]) +#[0-9]")) | not) then "?"
       else [.[] | select(none | not) | refs[]] | unique | join(" ") end;
-"ok", (.[] | ((.body // "") | gsub("\r"; "") | split("\n")) as $lines
+"ok", (.[] | select(approved) | ((.body // "") | gsub("\r"; "") | split("\n")) as $lines
     | [(.number | tostring), (if .title | startswith("GOAL:") then "1" else "0" end), ($lines | deps),
        ([$lines[] | select(test("^Parent: *#[0-9]")) | refs[]] | join(" ")),
        (.title | gsub("[|[:cntrl:]]"; " "))] | join("|"))'
 
-# The issues that can start now, "<n> <title>" per line: open, the owner's, not a
-# GOAL, every dependency closed, no open PR, not claimed. Those that unblock the
+# The issues that can start now, "<n> <title>" per line: open, the owner's, not
+# labelled proposed, not a GOAL, every dependency closed, no open PR, not claimed. Those that unblock the
 # most come first. --goals lists instead the goals due for their check: no open
 # task, at least one closed. Unknown is never ready.
 cmd_ready() {
@@ -894,7 +973,7 @@ cmd_ready() {
     esac
     local issues prs
     issues="$(gh_q issue list --repo "$REPO" --author "$OWNER" --state open --limit 500 \
-        --json number,title,body -q "$READY_JQ")" || die "ready: cannot list issues"
+        --json number,title,body,labels -q "$READY_JQ")" || die "ready: cannot list issues"
     [ "${issues%%$'\n'*}" = ok ] || die "ready: cannot list issues"
     prs="$(gh_q pr list --repo "$REPO" --author "$OWNER" --state open --limit 500 \
         --json headRefName,isCrossRepository,closingIssuesReferences \
@@ -918,7 +997,8 @@ cmd_ready() {
         if [ "$goals" = 1 ]; then
             [[ "$all_parents" != *" $n "* ]] || continue
             state="$(gh_q issue list --repo "$REPO" --author "$OWNER" --state closed \
-                --search "\"Parent: #$n\" in:body" --json number -q length)" \
+                --search "\"Parent: #$n\" in:body" --json number,labels \
+                -q '[.[] | select(any(.labels[]?; .name == "proposed") | not)] | length')" \
                 || { echo "ready: goal $n unknown (gh failed)" >&2; continue; }
             [[ "$state" =~ ^[1-9][0-9]*$ ]] || ok=0
         else
@@ -1025,6 +1105,8 @@ case "${1:-status}" in
     pr-comments) shift; cmd_pr_comments "$@" ;;
     pr-answer) shift; cmd_pr_answer "$@" ;;
     issue) shift; cmd_issue "$@" ;;
+    issues) shift; cmd_issues "$@" ;;
+    propose) shift; cmd_propose "$@" ;;
     gate) shift; cmd_gate "$@" ;;
     attest) shift; cmd_attest "$@" ;;
     cleanup) shift; cmd_cleanup "$@" ;;
@@ -1032,5 +1114,5 @@ case "${1:-status}" in
     ready) shift; cmd_ready "$@" ;;
     usage) shift; cmd_usage "$@" ;;
     status) cmd_status ;;
-    *) die "usage: factory {check [--ref <ref>]|prove|pr-wait|pr-comments|pr-answer|gate|attest|issue|claim|release|ready|rule|toc|build|test|cleanup|usage|status}" ;;
+    *) die "usage: factory {check [--ref <ref>]|prove|pr-wait|pr-comments|pr-answer|gate|attest|issue|issues|propose|claim|release|ready|rule|toc|build|test|cleanup|usage|status}" ;;
 esac

@@ -378,6 +378,14 @@ failed_query_after_a_session_is_not_an_empty_list() {
     queue
     is 1 && { grep -q 'issue 1: cannot list issues' "$FIX/out" || fail "no message"; }
 }
+# Unapproved proposals are no work for the queue, and no reason to fail.
+proposed_issues_are_left_to_the_owner() {
+    world "$1" 1:None 2:None
+    edit '(.issues[] | .labels) = [{name: "proposed"}]'
+    queue; wait $!; RC=$?
+    is 0 || return 1
+    did_not '^start' && grep -q 'no open issues' "$FIX/out" || fail "proposed issues counted"
+}
 claimed_last_goal_closes_without_a_problem() {
     goal_world "$1"
     queue
@@ -447,7 +455,7 @@ interrupt_stops_every_session() {
 }
 
 status=0
-for t in $(declare -F | awk '{print $3}' | grep -E '^(a|parallel|serial|owner|conflict|failed|claimed|max|refused|usage|interrupt|unknown|unusable)_'); do
+for t in $(declare -F | awk '{print $3}' | grep -E '^(a|parallel|serial|owner|conflict|failed|claimed|max|proposed|refused|usage|interrupt|unknown|unusable)_'); do
     if ("$t" "$t"); then echo "ok   $t"; else echo "FAILED $t"; status=1; fi
 done
 exit $status
