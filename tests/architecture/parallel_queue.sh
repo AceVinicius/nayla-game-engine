@@ -42,7 +42,11 @@ case "$1 $2" in
                 reply '[.issues[] | select(.state == "OPEN")]' ;;
         esac ;;
     "issue view")
-        [ ! -e "$FIX/issue-view-fails" ] || { echo "HTTP 502" >&2; exit 1; }
+        # issue-view-fails: every read fails. issue-view-bad: the numbers of the reads that do.
+        echo >>"$FIX/issue-views"
+        if [ -e "$FIX/issue-view-fails" ] || grep -qx "$(grep -c '' "$FIX/issue-views")" "$FIX/issue-view-bad" 2>/dev/null; then
+            echo "HTTP 502" >&2; exit 1
+        fi
         reply --argjson n "$3" '.issues[] | select(.number == $n)' ;;
     "pr list")
         # One failed query once the file $FIX/outage exists and a PR is the owner's.
@@ -388,8 +392,8 @@ proposed_issues_are_left_to_the_owner() {
     is 0 || return 1
     did_not '^start' && grep -q 'no open issues' "$FIX/out" || fail "proposed issues counted"
 }
-# parked <world> <how the PR would need a session>: none starts, and no failure.
-parked() {
+# held <world> <how the PR would need a session> <why it gets none>
+held() {
     world "$1" 1:None
     open_pr 1
     case "$2" in
@@ -401,11 +405,26 @@ parked() {
         unknown) : >"$FIX/issue-view-fails" ;;
     esac
     queue
-    is 0 && did_not '^start' && { grep -q 'PR 101 parked' "$FIX/out" || fail "no message"; }
+    did_not '^start'
 }
-proposed_pr_with_a_conflict_is_parked() { parked "$1" conflict proposed; }
-proposed_pr_with_failed_checks_is_parked() { parked "$1" checks proposed; }
-unknown_labels_start_no_session() { parked "$1" conflict unknown; }
+# parked: an unapproved PR waits for the owner, which is no failure.
+parked() { held "$1" "$2" proposed && is 0 && { grep -q 'PR 101 parked' "$FIX/out" || fail "no message"; }; }
+proposed_pr_with_a_conflict_is_parked() { parked "$1" conflict; }
+proposed_pr_with_failed_checks_is_parked() { parked "$1" checks; }
+unknown_labels_start_no_session() {
+    held "$1" conflict unknown && is 1 &&
+        { grep -q 'PR 101 needs you: cannot read the labels of issue 1' "$FIX/out" || fail "no message"; }
+}
+# Two sessions, each after four unreadable answers: only reads in a row count.
+unknown_labels_count_only_in_a_row() {
+    world "$1" 1:None
+    open_pr 1
+    edit '(.prs[0]).mergeStateStatus = "DIRTY"'
+    : >"$FIX/fail.101"
+    printf '%s\n' 1 2 3 4 6 7 8 9 >"$FIX/issue-view-bad"
+    queue
+    is 0 && count 2 '^start pr 101' && did '^queue merged 101'
+}
 claimed_last_goal_closes_without_a_problem() {
     goal_world "$1"
     queue
