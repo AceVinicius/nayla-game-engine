@@ -1,8 +1,8 @@
 /* The entry points that need a device, a surface or a swapchain: no SDK and no
  * OS header. Without such an object every function follows its NULL rule
  * (GPU-014, GPU-015). engine_gpu_none (ADR-013 Decision 3, GPU-026) is this
- * file, device.c and instance.c; engine_gpu_vulkan shares this file while its
- * own are stubs. */
+ * file, device.c, instance.c and resource.c; engine_gpu_vulkan shares this
+ * file while its own are stubs. */
 
 #include "src/gpu/args.h"
 
@@ -11,42 +11,6 @@ EngineResult gpu_device_can_present(const GpuDevice *device, const GpuSurface *s
     (void)surface;
     GPU_RESET(out, false);
     return ENGINE_RESULT_INVALID_ARGUMENT;
-}
-
-EngineResult gpu_buffer_create(GpuBuffer **out, GpuDevice *device, const EngineAllocator *allocator, const GpuBufferDesc *desc) {
-    GPU_RESET(out, NULL);
-    (void)device;
-    (void)allocator;
-    (void)desc;
-    return ENGINE_RESULT_INVALID_ARGUMENT;
-}
-
-void gpu_buffer_destroy(GpuBuffer *buffer) {
-    (void)buffer;
-}
-
-EngineResult gpu_buffer_map(GpuBuffer *buffer, uint64_t offset, uint64_t size, uint8_t **out) {
-    (void)buffer;
-    (void)offset;
-    (void)size;
-    GPU_RESET(out, NULL);
-    return ENGINE_RESULT_INVALID_ARGUMENT;
-}
-
-void gpu_buffer_unmap(GpuBuffer *buffer) {
-    (void)buffer;
-}
-
-EngineResult gpu_texture_create(GpuTexture **out, GpuDevice *device, const EngineAllocator *allocator, const GpuTextureDesc *desc) {
-    GPU_RESET(out, NULL);
-    (void)device;
-    (void)allocator;
-    (void)desc;
-    return ENGINE_RESULT_INVALID_ARGUMENT;
-}
-
-void gpu_texture_destroy(GpuTexture *texture) {
-    (void)texture;
 }
 
 EngineResult gpu_command_buffer_create(GpuCommandBuffer **out, GpuDevice *device, const EngineAllocator *allocator) {
