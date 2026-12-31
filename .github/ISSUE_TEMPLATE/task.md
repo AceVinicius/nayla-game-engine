@@ -2,6 +2,7 @@
 name: Task
 about: A task for one agent (see .claude/rules/tasks.md)
 title: "TASK-0NN: "
+projects: AceVinicius/3
 ---
 
 ## Agent
