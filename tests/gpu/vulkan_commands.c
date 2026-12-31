@@ -13,6 +13,14 @@ static struct {
     bool unfinished; /* the semaphore counter reads 0 */
 } calls;
 
+/* The waits made, for what a destroyed image was preceded by. */
+static struct {
+    uint64_t value;      /* of the last vkWaitSemaphores */
+    bool idle;           /* vkQueueWaitIdle ran */
+    uint64_t destroyed;  /* `value` when vkDestroyImage ran */
+    bool destroyed_idle; /* `idle` then */
+} waits;
+
 #define NEXT(device, name) ((PFN_##name)vkGetDeviceProcAddr(device, #name))
 
 static VkDevice current; /* for the calls that take no VkDevice */
@@ -36,7 +44,19 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(VkQueue queue, uint32_t count, con
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkWaitSemaphores(VkDevice device, const VkSemaphoreWaitInfo *info, uint64_t timeout) {
+    waits.value = info->pValues[0];
     return calls.wait != VK_SUCCESS ? calls.wait : NEXT(device, vkWaitSemaphores)(device, info, timeout);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkQueueWaitIdle(VkQueue queue) {
+    waits.idle = true;
+    return NEXT(current, vkQueueWaitIdle)(queue);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkDestroyImage(VkDevice device, VkImage image, const VkAllocationCallbacks *allocator) {
+    waits.destroyed = waits.value;
+    waits.destroyed_idle = waits.idle;
+    NEXT(device, vkDestroyImage)(device, image, allocator);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkGetSemaphoreCounterValue(VkDevice device, VkSemaphore semaphore, uint64_t *value) {
@@ -114,6 +134,11 @@ static int failures(GpuDevice *device, GpuTestLog *log) {
     CHECK(submit_fails(queue, cmd, ENGINE_RESULT_OUT_OF_MEMORY) == 0, "submit");
     calls.submit = VK_SUCCESS;
     CHECK(logged_once(log, errors) == 0, "submit");
+    /* The same when recording the first transition fails (GPU-060). */
+    calls.begin = VK_ERROR_OUT_OF_HOST_MEMORY;
+    CHECK(submit_fails(queue, cmd, ENGINE_RESULT_OUT_OF_MEMORY) == 0, "prologue");
+    calls.begin = VK_SUCCESS;
+    CHECK(logged_once(log, errors) == 0, "prologue");
     /* Still ended, no value used, and the texture's first transition is kept:
      * without it the layer reports the transition recorded above. */
     uint64_t value = 0;
@@ -145,6 +170,40 @@ static int failures(GpuDevice *device, GpuTestLog *log) {
     CHECK_OK(gpu_cmd_end(cmd));
     gpu_command_buffer_destroy(cmd);
     gpu_texture_destroy(texture);
+    return 0;
+}
+
+/* GPU-014 asks no wait for a texture the submission does not use, but it
+ * carries the first transition: destroy waits, also when the wait fails. */
+static int destroy_waits(GpuDevice *device, GpuTestLog *log) {
+    GpuQueue *queue = gpu_device_get_queue(device);
+    const GpuTextureDesc desc = {8, 8, GPU_FORMAT_RGBA8_UNORM, GPU_TEXTURE_USAGE_RENDER_TARGET};
+    GpuCommandBuffer *cmd = NULL;
+    CHECK_OK(gpu_command_buffer_create(&cmd, device, engine_default_allocator()));
+    uint32_t errors = log->errors;
+
+    for (int fails = 0; fails < 2; fails++) {
+        GpuTexture *texture = NULL;
+        CHECK_OK(gpu_texture_create(&texture, device, engine_default_allocator(), &desc));
+        CHECK_OK(gpu_cmd_begin(cmd));
+        CHECK_OK(gpu_cmd_end(cmd));
+        uint64_t value = 0;
+        CHECK_OK(gpu_queue_submit(queue, cmd, &value));
+        waits.value = waits.destroyed = 0;
+        waits.idle = waits.destroyed_idle = false;
+        calls.wait = fails ? VK_ERROR_OUT_OF_HOST_MEMORY : VK_SUCCESS;
+        gpu_texture_destroy(texture);
+        calls.wait = VK_SUCCESS;
+        CHECK(waits.destroyed == value, "destroyed before the wait for %llu", (unsigned long long)value);
+        CHECK(waits.destroyed_idle == (fails != 0), "idle wait: %d", fails);
+        if (fails) {
+            CHECK(logged_once(log, errors) == 0, "destroy");
+        }
+        CHECK(log->errors == errors, "errors logged");
+        bool reached = false;
+        CHECK_OK(gpu_queue_wait(queue, value, UINT64_MAX, &reached));
+    }
+    gpu_command_buffer_destroy(cmd);
     return 0;
 }
 
@@ -214,7 +273,7 @@ int main(void) {
     }
     if (status == 0) {
         current = device->vk;
-        status = failures(device, &log) || lost(device, &log);
+        status = failures(device, &log) || destroy_waits(device, &log) || lost(device, &log);
     }
     gpu_device_destroy(device);
     gpu_instance_destroy(instance);

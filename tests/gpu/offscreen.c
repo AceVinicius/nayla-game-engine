@@ -338,6 +338,13 @@ static int states(const Rig *rig) {
                     CHECK_OK(gpu_cmd_end(cmd));
                 }
                 CHECK(submit_and_wait(gpu_device_get_queue(rig->device), cmd, NULL) == 0, "state %d changed", state);
+            } else if (!allowed[state][call]) {
+                /* Still submitted: nothing to submit, and it records again. */
+                uint64_t again = 0;
+                EXPECT(call_it(rig, cmd, SUBMIT, &again), ENGINE_RESULT_INVALID_STATE);
+                CHECK_OK(gpu_cmd_begin(cmd));
+                CHECK_OK(gpu_cmd_end(cmd));
+                CHECK(submit_and_wait(gpu_device_get_queue(rig->device), cmd, NULL) == 0, "state %d changed", state);
             } else if (allowed[state][call] && call == SUBMIT) {
                 uint64_t again = 0;
                 EXPECT(call_it(rig, cmd, SUBMIT, &again), ENGINE_RESULT_INVALID_STATE); /* once only */

@@ -402,6 +402,9 @@ EngineResult gpu_queue_submit(GpuQueue *queue, GpuCommandBuffer *cmd, uint64_t *
                                   .pSignalSemaphoreInfos = &signal};
     const VkResult driver = vkQueueSubmit2(queue->vk, 1, &submit, VK_NULL_HANDLE);
     if (driver == VK_SUCCESS) {
+        for (GpuTexture *texture = device->new_textures; texture; texture = texture->next_new) {
+            texture->first_use = signal.value;
+        }
         device->new_textures = NULL;
         queue->last_value = signal.value;
         cmd->value = signal.value;
@@ -412,6 +415,32 @@ EngineResult gpu_queue_submit(GpuQueue *queue, GpuCommandBuffer *cmd, uint64_t *
     }
     gpu_vk_device_flush_messages(device);
     return result;
+}
+
+static VkResult wait_value(const GpuDevice *device, uint64_t value, uint64_t timeout_ns) {
+    const VkSemaphoreWaitInfo info = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
+                                      .semaphoreCount = 1,
+                                      .pSemaphores = &device->queue.timeline,
+                                      .pValues = &value};
+    return vkWaitSemaphores(device->vk, &info, timeout_ns);
+}
+
+void gpu_vk_queue_finish(GpuDevice *device, uint64_t value) {
+    if (device->lost) {
+        return; /* nothing is pending */
+    }
+    const VkResult driver = wait_value(device, value, UINT64_MAX);
+    if (driver == VK_SUCCESS) {
+        return;
+    }
+    (void)gpu_vk_device_fail(device, "vkWaitSemaphores", driver);
+    if (!device->lost) {
+        /* The caller destroys next, so wait by the other means there is. */
+        const VkResult idle = vkQueueWaitIdle(device->queue.vk);
+        if (idle != VK_SUCCESS) {
+            (void)gpu_vk_device_fail(device, "vkQueueWaitIdle", idle);
+        }
+    }
 }
 
 EngineResult gpu_queue_wait(GpuQueue *queue, uint64_t value, uint64_t timeout_ns, bool *out_reached) {
@@ -427,11 +456,7 @@ EngineResult gpu_queue_wait(GpuQueue *queue, uint64_t value, uint64_t timeout_ns
     if (device->lost) {
         return ENGINE_RESULT_NOT_SUPPORTED;
     }
-    const VkSemaphoreWaitInfo info = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
-                                      .semaphoreCount = 1,
-                                      .pSemaphores = &queue->timeline,
-                                      .pValues = &value};
-    const VkResult driver = vkWaitSemaphores(device->vk, &info, timeout_ns);
+    const VkResult driver = wait_value(device, value, timeout_ns);
     EngineResult result = ENGINE_RESULT_SUCCESS;
     if (driver == VK_SUCCESS) {
         *out_reached = true;

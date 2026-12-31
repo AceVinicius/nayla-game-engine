@@ -26,4 +26,7 @@ struct GpuCommandBuffer {
     GpuVkCommandState state;
 };
 
+/* Returns once the submission of `value` is no longer pending. */
+void gpu_vk_queue_finish(GpuDevice *device, uint64_t value);
+
 #endif

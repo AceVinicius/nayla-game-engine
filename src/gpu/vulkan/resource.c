@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "src/gpu/args.h"
+#include "src/gpu/vulkan/command.h"
 #include "src/gpu/vulkan/device.h"
 #include "src/gpu/vulkan/instance.h"
 #include "src/gpu/vulkan/resource.h"
@@ -301,6 +302,11 @@ void gpu_texture_destroy(GpuTexture *texture) {
             *link = texture->next_new;
             break;
         }
+    }
+    /* The first transition may ride on a submission that does not use the
+     * texture, which GPU-014 does not ask the caller to wait for. */
+    if (texture->first_use != 0) {
+        gpu_vk_queue_finish(device, texture->first_use);
     }
     release_texture(texture);
     device->child_count--;
