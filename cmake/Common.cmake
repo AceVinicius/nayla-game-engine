@@ -9,6 +9,7 @@
 # Patterns are extended regexes (grep -E). Include checks are case-insensitive;
 # the allocation and output checks stay case-sensitive, as before.
 include(CheckCCompilerFlag)
+include(CheckCSourceCompiles)
 include(CheckLinkerFlag)
 include(CheckPIESupported)
 
@@ -25,23 +26,28 @@ else()
   find_program(NAYLA_BASH bash REQUIRED)
 endif()
 
-# Build hardening for `target`: compile and link options, and PIE. Called by
-# nayla_target_warnings, so every project target gets it.
+# The hardening this toolchain supports. Sets in the caller:
+# NAYLA_HARDENING_COMPILE and NAYLA_HARDENING_LINK (options),
+# NAYLA_HARDENING_FORTIFY (a $<CONFIG> condition) and
+# NAYLA_HARDENING_FORTIFY_LEVEL. tests/architecture reads it too, so that the
+# test expects what the helper decided.
 # GCC, Clang and AppleClang follow the OpenSSF guide, each option only where a
 # probe accepts it (compiler, linker, architecture):
 # https://best.openssf.org/Compiler-Hardening-Guides/Compiler-Options-Hardening-Guide-for-C-and-C++.html
-# _FORTIFY_SOURCE needs optimization and conflicts with sanitizers, so Debug and
-# -fsanitize builds do not get it; -U first, as a distribution may predefine it.
+# _FORTIFY_SOURCE needs optimization and conflicts with sanitizers, so only the
+# optimized configurations without -fsanitize get it. Level 3 needs GCC 12 with
+# glibc, which otherwise warns and uses 2:
+# https://github.com/bminor/glibc/blob/glibc-2.35/include/features.h
 # MSVC:
 # https://learn.microsoft.com/en-us/cpp/build/reference/sdl-enable-additional-security-checks
 # https://learn.microsoft.com/en-us/cpp/build/reference/guard-enable-control-flow-guard
 # https://learn.microsoft.com/en-us/cpp/build/reference/dynamicbase
 # https://learn.microsoft.com/en-us/cpp/build/reference/cetcompat (x64 only)
-function(nayla_target_hardening target)
-  check_pie_supported(LANGUAGES C)
-  set_target_properties(${target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+function(nayla_hardening_options)
   set(_compile "")
   set(_link "")
+  set(_fortify "")
+  set(_level 2)
   if(MSVC)
     set(_compile /sdl /guard:cf)
     set(_link /guard:cf /DYNAMICBASE)
@@ -66,17 +72,48 @@ function(nayla_target_hardening target)
         list(APPEND _link "LINKER:-z,${_z}")
       endif()
     endforeach()
-    if(NOT "${CMAKE_C_FLAGS} ${CMAKE_OBJC_FLAGS}" MATCHES "-fsanitize=")
-      set(_optimized "$<CONFIG:Release,RelWithDebInfo,MinSizeRel>")
-      list(APPEND _compile "$<${_optimized}:-U_FORTIFY_SOURCE;-D_FORTIFY_SOURCE=3>")
+    # The libc header is what rejects a level.
+    set(CMAKE_REQUIRED_FLAGS "-Werror -O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3")
+    check_c_source_compiles("#include <string.h>\nint main(void) { return 0; }" NAYLA_HAS_FORTIFY_3)
+    if(NAYLA_HAS_FORTIFY_3)
+      set(_level 3)
     endif()
+    foreach(_config IN ITEMS Release RelWithDebInfo MinSizeRel)
+      string(TOUPPER ${_config} _upper)
+      if(NOT "${CMAKE_C_FLAGS} ${CMAKE_OBJC_FLAGS} ${CMAKE_C_FLAGS_${_upper}} ${CMAKE_OBJC_FLAGS_${_upper}}"
+          MATCHES "-fsanitize=")
+        list(APPEND _fortify ${_config})
+      endif()
+    endforeach()
   endif()
-  target_compile_options(${target} PRIVATE ${_compile})
-  target_link_options(${target} PRIVATE ${_link})
+  # An empty $<CONFIG:> would match an empty configuration.
+  if(_fortify)
+    list(JOIN _fortify "," _fortify)
+    set(_fortify "$<CONFIG:${_fortify}>")
+  else()
+    set(_fortify 0)
+  endif()
+  set(NAYLA_HARDENING_COMPILE "${_compile}" PARENT_SCOPE)
+  set(NAYLA_HARDENING_LINK "${_link}" PARENT_SCOPE)
+  set(NAYLA_HARDENING_FORTIFY "${_fortify}" PARENT_SCOPE)
+  set(NAYLA_HARDENING_FORTIFY_LEVEL ${_level} PARENT_SCOPE)
+endfunction()
+
+# Applies nayla_hardening_options and PIE to `target`. Called by
+# nayla_target_warnings, so every project target gets it. -U first, as a
+# distribution may predefine _FORTIFY_SOURCE.
+function(nayla_target_hardening target)
+  check_pie_supported(LANGUAGES C)
+  set_target_properties(${target} PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  nayla_hardening_options()
+  target_compile_options(${target} PRIVATE ${NAYLA_HARDENING_COMPILE}
+    "$<${NAYLA_HARDENING_FORTIFY}:-U_FORTIFY_SOURCE;-D_FORTIFY_SOURCE=${NAYLA_HARDENING_FORTIFY_LEVEL}>")
+  target_link_options(${target} PRIVATE ${NAYLA_HARDENING_LINK})
 endfunction()
 
 # Warning flags for `target`, chosen per compiler by generator expression, so
-# every target gets the same set, and hardens it (nayla_target_hardening). Usage: nayla_target_warnings(target [PEDANTIC_ERRORS])
+# every target gets the same set, and hardens it (nayla_target_hardening).
+# Usage: nayla_target_warnings(target [PEDANTIC_ERRORS])
 # GCC, Clang and AppleClang: -Wall -Wextra -Wpedantic and the strict set below,
 # plus -pedantic-errors with PEDANTIC_ERRORS. -Werror=format-security is an error
 # even without warnings-as-errors. MSVC: /W4. Warnings-as-errors is not set here; it comes from
