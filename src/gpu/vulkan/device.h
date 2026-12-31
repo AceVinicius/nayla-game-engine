@@ -19,6 +19,7 @@ struct GpuDevice {
     const EngineAllocator *allocator;
     GpuInstance *instance; /* parent; its logger and queued messages (GPU-013) */
     VkDevice vk;
+    VkPhysicalDevice physical_device; /* for surface queries */
     GpuQueue queue;
     GpuCapabilities capabilities;
     VkPhysicalDeviceMemoryProperties memory;

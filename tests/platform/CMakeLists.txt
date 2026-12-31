@@ -74,3 +74,18 @@ if(NAYLA_PLATFORM_BACKEND STREQUAL "linux")
     set_tests_properties(integration/platform_loss_${_system} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
   endforeach()
 endif()
+
+# GPU-070's malformed records: the test supplies platform_window_get_native, so it
+# links no platform backend. Vulkan only (ADR-013 Decision 5).
+if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
+  add_executable(test_gpu_surface_native test_gpu_surface_native.c)
+  nayla_target_warnings(test_gpu_surface_native)
+  # MSVC deprecates getenv (C4996); tests/gpu/gpu_test.h uses the ISO C one.
+  target_compile_definitions(test_gpu_surface_native PRIVATE $<$<C_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
+  find_package(Vulkan REQUIRED)
+  target_link_libraries(test_gpu_surface_native PRIVATE engine_gpu engine_platform_api Vulkan::Vulkan)
+  add_test(NAME contract/gpu_surface_native COMMAND test_gpu_surface_native)
+  # The environment: see tests/gpu/CMakeLists.txt.
+  set_tests_properties(contract/gpu_surface_native PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
+    ENVIRONMENT "VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1")
+endif()

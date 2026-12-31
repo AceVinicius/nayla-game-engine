@@ -26,6 +26,9 @@ struct GpuInstance {
     uint32_t adapter_count;
     uint32_t device_count; /* live children (GPU-014) */
     bool surface_extension; /* VK_KHR_surface is enabled: a swapchain may be */
+    bool xlib_surface; /* VK_KHR_xlib_surface is enabled */
+    bool wayland_surface; /* VK_KHR_wayland_surface is enabled */
+    GpuSurface *surfaces; /* live children (GPU-014, GPU-070); see surface.h */
     GpuVkMessages messages;
 };
 

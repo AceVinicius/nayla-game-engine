@@ -6,6 +6,7 @@
 #include "src/gpu/args.h"
 #include "src/gpu/vulkan/convert.h"
 #include "src/gpu/vulkan/instance.h"
+#include "src/gpu/vulkan/surface.h"
 
 #define VALIDATION_LAYER "VK_LAYER_KHRONOS_validation"
 
@@ -55,6 +56,11 @@ static EngineResult find_extensions(GpuInstance *instance, bool *out_portability
     *out_portability = gpu_vk_has_extension(items, count, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
     *out_debug_utils = gpu_vk_has_extension(items, count, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     instance->surface_extension = gpu_vk_has_extension(items, count, VK_KHR_SURFACE_EXTENSION_NAME);
+    /* Each window system's extension requires VK_KHR_surface. */
+    instance->xlib_surface =
+        instance->surface_extension && gpu_vk_has_extension(items, count, GPU_VK_XLIB_SURFACE_EXTENSION);
+    instance->wayland_surface =
+        instance->surface_extension && gpu_vk_has_extension(items, count, GPU_VK_WAYLAND_SURFACE_EXTENSION);
     engine_free(instance->allocator, items);
     return ENGINE_RESULT_SUCCESS;
 }
@@ -95,12 +101,18 @@ static EngineResult create_vk_instance(GpuInstance *instance, uint32_t flags) {
                                                  " or " VK_EXT_DEBUG_UTILS_EXTENSION_NAME " is missing");
     }
 
-    const char *extensions[3];
+    const char *extensions[5];
     uint32_t extension_count = 0;
     VkInstanceCreateFlags create_flags = 0;
     if (instance->surface_extension) {
         /* A device's swapchain extension requires it. */
         extensions[extension_count++] = VK_KHR_SURFACE_EXTENSION_NAME;
+    }
+    if (instance->xlib_surface) {
+        extensions[extension_count++] = GPU_VK_XLIB_SURFACE_EXTENSION;
+    }
+    if (instance->wayland_surface) {
+        extensions[extension_count++] = GPU_VK_WAYLAND_SURFACE_EXTENSION;
     }
     if (portability) {
         /* GPU-023: without it, portability drivers are filtered out. */
@@ -246,11 +258,11 @@ void gpu_instance_destroy(GpuInstance *instance) {
     if (!instance) {
         return;
     }
-    if (instance->device_count != 0) {
-        /* GPU-014: leak rather than pull the instance from under a device. */
+    if (instance->device_count != 0 || instance->surfaces) {
+        /* GPU-014: leak rather than pull the instance from under a child. */
         gpu_vk_messages_flush(&instance->messages, instance->logger);
-        ENGINE_LOG_ERROR(instance->logger, "Gpu", "instance destroyed with %u live devices; it is leaked",
-                         (unsigned)instance->device_count);
+        ENGINE_LOG_ERROR(instance->logger, "Gpu", "instance destroyed with live children (%u devices%s); it is leaked",
+                         (unsigned)instance->device_count, instance->surfaces ? ", surfaces" : "");
         return;
     }
     release(instance);

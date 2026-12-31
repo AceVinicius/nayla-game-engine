@@ -56,6 +56,20 @@ if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
   add_test(NAME contract/gpu_commands_driver COMMAND test_gpu_commands_driver)
   set_tests_properties(contract/gpu_commands_driver PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 
+  # A real window of the session (GPU-070): only Linux has a surface type. It
+  # also reaches the private pacing functions, with wayland-client's headers.
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(test_gpu_surface vulkan_surface.c)
+    nayla_target_warnings(test_gpu_surface)
+    target_link_libraries(test_gpu_surface PRIVATE engine_gpu engine_platform Vulkan::Vulkan
+      PkgConfig::NAYLA_GPU_VK_WSI)
+    add_test(NAME contract/gpu_surface COMMAND test_gpu_surface)
+    # TIMEOUT: a frame wait that never returns fails. RESOURCE_LOCK: one
+    # desktop session, as for the window tests of tests/platform/.
+    set_tests_properties(contract/gpu_surface PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
+      RESOURCE_LOCK window_session)
+  endif()
+
   # No driver is a failure, and a skip only when declared. The declaration here
   # is the test's subject; CI never makes one for its own GPU tests.
   nayla_add_policy_test(contract/gpu_no_driver test_gpu_instance 1 "FAIL: no adapter was obtained")
