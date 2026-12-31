@@ -1,8 +1,7 @@
-/* The entry points that need a device, a surface or a swapchain: no SDK and no
- * OS header. Without such an object every function follows its NULL rule
- * (GPU-014, GPU-015). engine_gpu_none (ADR-013 Decision 3, GPU-026) is this
- * file, device.c, instance.c and resource.c; engine_gpu_vulkan shares this
- * file while its own are stubs. */
+/* The surface and swapchain entry points, and gpu_device_can_present: no SDK
+ * and no OS header. Without a device or a surface every function follows its
+ * NULL rule (GPU-014, GPU-015). engine_gpu_none (ADR-013 Decision 3, GPU-026)
+ * has this file; engine_gpu_vulkan shares it while these are stubs. */
 
 #include "src/gpu/args.h"
 
@@ -10,59 +9,6 @@ EngineResult gpu_device_can_present(const GpuDevice *device, const GpuSurface *s
     (void)device;
     (void)surface;
     GPU_RESET(out, false);
-    return ENGINE_RESULT_INVALID_ARGUMENT;
-}
-
-EngineResult gpu_command_buffer_create(GpuCommandBuffer **out, GpuDevice *device, const EngineAllocator *allocator) {
-    GPU_RESET(out, NULL);
-    (void)device;
-    (void)allocator;
-    return ENGINE_RESULT_INVALID_ARGUMENT;
-}
-
-void gpu_command_buffer_destroy(GpuCommandBuffer *cmd) {
-    (void)cmd;
-}
-
-EngineResult gpu_cmd_begin(GpuCommandBuffer *cmd) {
-    (void)cmd;
-    return ENGINE_RESULT_INVALID_ARGUMENT;
-}
-
-EngineResult gpu_cmd_end(GpuCommandBuffer *cmd) {
-    (void)cmd;
-    return ENGINE_RESULT_INVALID_ARGUMENT;
-}
-
-EngineResult gpu_cmd_transition_texture(GpuCommandBuffer *cmd, GpuTexture *texture, GpuTextureState before, GpuTextureState after) {
-    (void)cmd;
-    (void)texture;
-    (void)before;
-    (void)after;
-    return ENGINE_RESULT_INVALID_ARGUMENT;
-}
-
-EngineResult gpu_cmd_begin_render_pass(GpuCommandBuffer *cmd, const GpuRenderPassDesc *desc) {
-    (void)cmd;
-    (void)desc;
-    return ENGINE_RESULT_INVALID_ARGUMENT;
-}
-
-EngineResult gpu_cmd_end_render_pass(GpuCommandBuffer *cmd) {
-    (void)cmd;
-    return ENGINE_RESULT_INVALID_ARGUMENT;
-}
-
-EngineResult gpu_cmd_copy_texture_to_buffer(GpuCommandBuffer *cmd, const GpuTextureToBufferCopy *copy) {
-    (void)cmd;
-    (void)copy;
-    return ENGINE_RESULT_INVALID_ARGUMENT;
-}
-
-EngineResult gpu_queue_submit(GpuQueue *queue, GpuCommandBuffer *cmd, uint64_t *out_value) {
-    (void)queue;
-    (void)cmd;
-    GPU_RESET(out_value, 0);
     return ENGINE_RESULT_INVALID_ARGUMENT;
 }
 
