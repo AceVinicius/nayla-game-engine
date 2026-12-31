@@ -55,7 +55,7 @@ An older issue without proofs is not sent back: the implementer derives them (`r
 ## Auto-merge
 
 `tools/factory gate` decides, not an agent; `tools/queue` merges. A PR is auto only when all hold:
-- the owner's `task/NNN-*` PR to `main`, neither it nor its issue labelled `owner-review`, at least one criterion, each with a `Proof:`;
+- the owner's `task/NNN-*` PR to `main`, neither it nor its issue labelled `owner-review`, its issue not labelled `proposed`, at least one criterion, each with a `Proof:`;
 - no comment or review text by the owner on the PR, and no unresolved thread the owner wrote in (so commenting holds a PR);
 - only these paths: `src/` (public headers included), `main.c`, `README.md`, `tests/{unit,contract,integration,platform}/`;
 - in `src/**/CMakeLists.txt`, only lines holding a source file name and no `)` or `..` change; in tests, lines are only added, and in their `CMakeLists.txt` only one-line `add_executable`, `add_test`, `target_link_libraries` (a `test_*` target to engine libraries), `nayla_target_warnings`, source names and comments;

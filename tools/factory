@@ -481,14 +481,19 @@ warn_unproven() {
         END { flush() }'
 }
 
-# Issue title, state and body only: no comments, no gh hints. An issue by
+# Issue title, state, labels and body only: no comments, no gh hints. An issue by
 # anyone but the owner is refused, title included.
 cmd_issue() {
     [ -n "${1:-}" ] || die "usage: factory issue <number>"
     local out
-    out="$(gh_q issue view "$1" --repo "$REPO" --json number,title,state,body,author \
-        -q 'if .author.login == "'"$OWNER"'"
-            then "#" + (.number|tostring) + " " + .title + " [" + .state + "]\n\n" + .body
+    out="$(gh_q issue view "$1" --repo "$REPO" --json number,title,state,body,author,labels \
+        -q '[.labels[]?.name] as $labels | if .author.login == "'"$OWNER"'"
+            then "#" + (.number|tostring) + " " + .title + " [" + .state + "]"
+                + (if $labels == [] then "" else "\nLabels: " + ($labels | join(", ")) end)
+                + (if any($labels[]; . == "proposed")
+                    then "\nwarning: labelled proposed: not approved, do not start it (rules/tasks.md § Audits)"
+                    else "" end)
+                + "\n\n" + .body
             else "untrusted " + (.author.login // "unknown") end')"
     [ -n "$out" ] || die "issue $1 not found (or gh is not authenticated)"
     case "$out" in
@@ -588,18 +593,19 @@ has_dependencies() {
         END { exit bad || !n }'
 }
 
-# propose <title> <body-file|->: the only way an audit creates an issue.
+# propose <title> - (body on stdin): the only way an audit creates an issue.
 # propose --room: how many more may be proposed; exit 3 if none.
 cmd_propose() {
-    local usage='usage: factory propose (<title> <body-file|-> | --room)'
+    local usage='usage: factory propose (<title> - | --room), the body on stdin'
     local title="" body="" issues open room url
     if [ "${1:-}" = --room ]; then
         [ $# -eq 1 ] || die "$usage"
     else
-        [ $# -eq 2 ] && [[ "$2" = - || -f "$2" ]] || die "$usage"
+        # No file path: an audit must not publish a file it names.
+        [ $# -eq 2 ] && [ "$2" = - ] || die "$usage"
         [[ "$1" =~ [^[:space:]] && "$1" != *[$'\n\r|']* ]] || die "propose: the title must be one line, without '|'"
         title="$1"
-        body="$(cat -- "$2")" || die "propose: cannot read the body"
+        body="$(cat)" || die "propose: cannot read the body"
         has_criteria <<<"$body" && [ -z "$(warn_unproven <<<"$body")" ] \
             || die "propose: the body needs '## Acceptance' checkboxes, each with 'Proof:'"
         has_dependencies <<<"$body" || die "propose: the body needs '## Dependencies' with 'None' or '- #N' lines"
@@ -609,6 +615,11 @@ cmd_propose() {
         || die "propose: cannot count the proposals"
     room=$((PROPOSED_CAP > open ? PROPOSED_CAP - open : 0))
     if [ -z "$title" ]; then
+        local labels
+        labels="$(gh_q label list --repo "$REPO" --search proposed --limit 100 --json name -q '"ok", .[].name')" \
+            && [ "${labels%%$'\n'*}" = ok ] || die "propose: cannot list labels"
+        grep -qxF proposed <<<"$labels" \
+            || die "propose: the label 'proposed' does not exist (gh label create proposed)"
         echo "$room"
         [ "$room" -gt 0 ] || return 3
         return 0
@@ -961,9 +972,10 @@ def deps: section as $s | $s.out
        (.title | gsub("[|[:cntrl:]]"; " "))] | join("|"))'
 
 # The issues that can start now, "<n> <title>" per line: open, the owner's, not
-# labelled proposed, not a GOAL, every dependency closed, no open PR, not claimed. Those that unblock the
-# most come first. --goals lists instead the goals due for their check: no open
-# task, at least one closed. Unknown is never ready.
+# labelled proposed, not a GOAL, every dependency closed, no open PR, not
+# claimed. Those that unblock the most come first. --goals lists instead the
+# goals due for their check: no open task, at least one closed; proposed issues
+# count as neither. Unknown is never ready.
 cmd_ready() {
     local goals=0
     case "${1:-}" in

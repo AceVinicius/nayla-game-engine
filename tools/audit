@@ -8,12 +8,14 @@
 #        tools/audit --uninstall <role>
 # A new role: add it to ROLES and write .claude/skills/audit-<role>/SKILL.md.
 # Logs in <git dir>/audit-logs. Exit: 0 done or skipped, 1 the audit failed, 2 error.
+# The session is stopped after AUDIT_TIMEOUT seconds (default one hour).
 
 set -uo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FACTORY="$PROJECT_DIR/tools/factory"
 ROLES="qa"
+TIMEOUT="${AUDIT_TIMEOUT:-3600}"
 
 say() { echo "audit: $*"; }
 die() { say "$*" >&2; exit 2; }
@@ -91,10 +93,11 @@ PLIST
 ALLOWED=("Read(./**)" "Bash(tools/factory issues)" "Bash(tools/factory issue *)"
     "Bash(tools/factory rule *)" "Bash(tools/factory propose *)")
 DENIED=(Edit Write NotebookEdit "mcp__*" "Bash(git *)" "Bash(gh *)")
-for cmd in check build test toc prove claim release gate attest pr-wait pr-answer cleanup; do
+for cmd in check build test toc prove claim release gate attest pr-wait pr-answer pr-comments cleanup ready status; do
     DENIED+=("Bash(tools/factory $cmd *)")
 done
 
+[[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] || die "AUDIT_TIMEOUT is not a number of seconds"
 mkdir -p "$LOGS" "$STATE" || die "cannot create $LOGS"
 # One audit at a time; the claim of a dead process can be taken (tools/factory).
 export FACTORY_OWNER_PID=$$
@@ -104,8 +107,19 @@ case $? in
     3) say "skipped: another audit is running"; exit 0 ;;
     *) die "cannot lock" ;;
 esac
-tree=""
+tree="" child=""
+# The session runs in its own process group: end all of it.
+stop_claude() {
+    [ -n "$child" ] && kill -TERM -- "-$child" 2>/dev/null || return 0
+    local i
+    for i in 1 2 3 4 5; do
+        kill -0 -- "-$child" 2>/dev/null || return 0
+        sleep 1
+    done
+    kill -KILL -- "-$child" 2>/dev/null
+}
 cleanup() {
+    stop_claude
     [ -z "$tree" ] || git -C "$PROJECT_DIR" worktree remove --force "$tree" 2>/dev/null \
         || rmdir "$tree" 2>/dev/null || say "could not remove the worktree $tree" >&2
     "$FACTORY" release audit >/dev/null
@@ -130,10 +144,24 @@ git -C "$PROJECT_DIR" worktree add -q --detach "$tree" "$sha" || die "cannot che
 log="$LOGS/$(date +%Y%m%d-%H%M%S)-$role.log"
 say "$role audit of ${sha:0:7} (log: $log)"
 # Project settings only: the user's own allow rules must not widen these.
-(cd "$tree" && env -u CLAUDE_PID -u FACTORY_OWNER_PID CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 \
+# macOS has no timeout(1). Job control gives the session its own process group.
+set -m
+(cd "$tree" && exec env -u CLAUDE_PID -u FACTORY_OWNER_PID CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 \
     claude -p "/audit-$role" --model sonnet --setting-sources project --permission-mode dontAsk \
     --strict-mcp-config --max-turns 100 --tools "Read,Grep,Glob,Bash" \
-    --allowedTools "${ALLOWED[@]}" --disallowedTools "${DENIED[@]}") </dev/null >"$log" 2>&1
+    --allowedTools "${ALLOWED[@]}" --disallowedTools "${DENIED[@]}") </dev/null >"$log" 2>&1 &
+child=$!
+set +m
+start=$SECONDS
+while kill -0 "$child" 2>/dev/null; do
+    if [ $((SECONDS - start)) -ge "$TIMEOUT" ]; then
+        stop_claude
+        say "failed: claude timed out after ${TIMEOUT}s, see $log" >&2
+        exit 1
+    fi
+    sleep 1
+done
+wait "$child"
 rc=$?
 # Exit 0 alone does not say the audit ran; the skill's last line does.
 if [ "$rc" -ne 0 ] || ! grep -qE '^audit: done[[:space:]]*$' "$log"; then

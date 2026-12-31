@@ -23,6 +23,11 @@ case "$1 $2" in
         [ -f "$FIX/issues.json" ] || { echo "HTTP 502" >&2; exit 1; }
         echo "hint: if you need to wait, use events"
         jq -r "$q" "$FIX/issues.json" ;;
+    "issue view")
+        jq -r "$q" "$FIX/view.json" ;;
+    "label list")
+        [ -f "$FIX/labels.json" ] || { echo "HTTP 502" >&2; exit 1; }
+        jq -r "$q" "$FIX/labels.json" ;;
     "issue create")
         printf '%s\0' "$@" >"$FIX/created"
         [ ! -e "$FIX/create-fails" ] || exit 1
@@ -36,6 +41,11 @@ cat >"$WORK/bin/claude" <<'STUB'
 printf '%s\n' "$@" >"$FIX/args"
 pwd -P >"$FIX/cwd"
 git rev-parse HEAD >"$FIX/head"
+if [ -e "$FIX/hang" ]; then
+    sleep 60 &
+    echo $! >"$FIX/child"
+    wait
+fi
 cat "$FIX/says" 2>/dev/null || echo "audit: done"
 exit "$(cat "$FIX/exit" 2>/dev/null || echo 0)"
 STUB
@@ -65,6 +75,7 @@ fixtures() {
         git -C "$REPO" add -A && git -C "$REPO" commit -qm i &&
         git -C "$REPO" remote add origin "$FIX/origin.git" && git -C "$REPO" push -q origin main || exit 1
     echo '[]' >"$FIX/issues.json"
+    echo '[{"name":"proposed"}]' >"$FIX/labels.json"
 }
 # issue <number> <state> <title> [label]
 issue() {
@@ -89,9 +100,17 @@ issues_lists_every_state_and_label() {
     rm "${FIX:?}/issues.json"
     factory issues; is 2 "gh down"
 }
+issues_view_shows_the_proposed_label() {
+    local view='{number: 7, title: "t", state: "OPEN", body: "b", author: {login: "owner"}, labels: $l}'
+    jq -n --argjson l '[{"name":"proposed"}]' "$view" >"$FIX/view.json"
+    factory issue 7; is 0 proposed || return 1
+    says '#7 t [OPEN]' && says 'Labels: proposed' && says 'not approved' || return 1
+    jq -n --argjson l '[]' "$view" >"$FIX/view.json"
+    factory issue 7; is 0 "no label" || return 1
+    [[ "$OUT" != *Labels:* && "$OUT" != *approved* ]] || fail "labels shown for none"
+}
 propose_adds_label_assignee_and_project() {
-    printf '%s' "$BODY" >"$FIX/body"
-    factory propose 'fix: x' "$FIX/body"; is 0 create || return 1
+    propose 'fix: x'; is 0 create || return 1
     says issues/99 || return 1
     local args; args="$(tr '\0' '\n' <"$FIX/created")"
     OUT="$args"
@@ -138,7 +157,9 @@ propose_refuses_a_bad_body_or_title() {
     propose ''; is 2 "empty title" || return 1
     says 'the title must be' || return 1
     propose $'a\nb'; is 2 "two-line title" || return 1
-    factory propose new "$FIX/missing"; is 2 "no file" || return 1
+    printf '%s' "$BODY" >"$FIX/body"
+    factory propose new "$FIX/body"; is 2 "a file path" || return 1
+    says 'usage:' || return 1
     not_created title
 }
 propose_reports_a_failed_create() {
@@ -168,21 +189,35 @@ audit_runs_origin_main_in_its_own_worktree() {
     audit qa; is 0 "second run" || return 1
     says unchanged && not_ran unchanged
 }
+# The values of $1: what follows it up to the next flag.
+values() { awk -v f="$1" '/^--/ { on = ($0 == f); next } on' "$FIX/args"; }
 audit_is_least_privilege() {
     audit qa; is 0 run || return 1
-    local a
-    for a in /audit-qa dontAsk sonnet --strict-mcp-config project 'Read,Grep,Glob,Bash' 'Read(./**)' \
-        'Bash(tools/factory propose *)' Edit Write 'mcp__*' 'Bash(gh *)' 'Bash(git *)' 'Bash(tools/factory prove *)'; do
-        has "$a" || return 1
+    local flag want got
+    for flag in --permission-mode=dontAsk --setting-sources=project --tools=Read,Grep,Glob,Bash --model=sonnet; do
+        want="${flag#*=}" flag="${flag%%=*}"
+        got="$(values "$flag")"
+        [ "$got" = "$want" ] && [ "$(grep -cxF -- "$flag" "$FIX/args")" = 1 ] ||
+            { fail "$flag is '$got', wanted '$want' once"; return 1; }
     done
+    has /audit-qa && has --strict-mcp-config || return 1
+    want=$'Read(./**)\nBash(tools/factory issues)\nBash(tools/factory issue *)\nBash(tools/factory rule *)\nBash(tools/factory propose *)'
+    got="$(values --allowedTools)"
+    [ "$got" = "$want" ] || { OUT="$got"; fail "the allow list changed"; return 1; }
+    local a
+    got="$(values --disallowedTools)"
+    for a in Edit Write NotebookEdit 'mcp__*' 'Bash(git *)' 'Bash(gh *)' 'Bash(tools/factory prove *)'; do
+        grep -qxF -- "$a" <<<"$got" || { OUT="$got"; fail "'$a' is not denied"; return 1; }
+    done
+    ! grep -qE -- '^--(dangerously|allow-dangerously|add-dir|settings)' "$FIX/args" || fail "a flag widens the session"
 }
 # A command that .claude/settings.json allows and the audit does not need is
 # denied: a new allow rule there must not reach the audit.
 audit_denies_what_the_project_allows() {
     audit qa; is 0 run || return 1
     local rule cmd deny ok n=0
-    sed -n '/^--allowedTools$/,/^--disallowedTools$/p' "$FIX/args" >"$FIX/allowed"
-    sed -n '/^--disallowedTools$/,$p' "$FIX/args" >"$FIX/denied"
+    values --allowedTools >"$FIX/allowed"
+    values --disallowedTools >"$FIX/denied"
     while IFS= read -r rule; do
         cmd="${rule#Bash(}"; cmd="${cmd%:\*)}"
         ! grep -qF "Bash($cmd " "$FIX/allowed" || continue
@@ -191,8 +226,6 @@ audit_denies_what_the_project_allows() {
             deny="${deny#Bash(}"; deny="${deny% \*)}"
             [[ "$cmd " != "$deny "* ]] || ok=1
         done < <(grep '^Bash(' "$FIX/denied")
-        # Reading commands that write nothing.
-        case "$cmd" in "tools/factory status" | "tools/factory ready" | "tools/factory pr-comments") ok=1 ;; esac
         [ $ok = 1 ] || { fail "$rule is allowed to the audit"; return 1; }
     done < <(jq -r '.permissions.allow[]' "$ROOT/.claude/settings.json" | grep '^Bash(')
     [ $n -gt 20 ] || fail "only $n rules checked"
@@ -216,6 +249,38 @@ audit_unknown_cap_is_an_error() {
     audit qa; is 2 "gh down" || return 1
     says 'how many proposals' || return 1
     not_ran "gh down"
+}
+audit_needs_the_label() {
+    echo '[{"name":"proposed-later"}]' >"$FIX/labels.json"
+    audit qa; is 2 "no label" || return 1
+    says 'gh label create proposed' || return 1
+    not_ran "no label" && clean "no label" || return 1
+    rm "${FIX:?}/labels.json"
+    audit qa; is 2 "labels unknown" || return 1
+    says 'cannot list labels' && not_ran "labels unknown"
+}
+# gone <pid>: the process ends within 5 seconds.
+gone() { local i; for i in 1 2 3 4 5; do kill -0 "$1" 2>/dev/null || return 0; sleep 1; done; kill "$1"; return 1; }
+# Output goes to a file: a surviving child must not keep $(...) open.
+audit_stops_a_run_that_takes_too_long() {
+    : >"$FIX/hang"
+    AUDIT_TIMEOUT=2 "$REPO/tools/audit" qa >"$FIX/out" 2>&1; RC=$?; OUT="$(cat "$FIX/out")"
+    is 1 timeout || return 1
+    says 'timed out' || return 1
+    gone "$(cat "$FIX/child")" || { fail "claude's child survived"; return 1; }
+    [ ! -e "$(sha_file)" ] || { fail "sha recorded after a timeout"; return 1; }
+    clean timeout
+}
+audit_interrupted_stops_claude() {
+    : >"$FIX/hang"
+    "$REPO/tools/audit" qa >"$FIX/out" 2>&1 &
+    local pid=$! i
+    for i in 1 2 3 4 5 6 7 8 9 10; do [ ! -s "$FIX/child" ] || break; sleep 1; done
+    [ -s "$FIX/child" ] || { OUT="$(cat "$FIX/out")"; kill "$pid"; fail "claude not started"; return 1; }
+    kill -TERM "$pid"
+    gone "$(cat "$FIX/child")" || { fail "claude's child survived"; return 1; }
+    wait "$pid"; RC=$?; OUT="$(cat "$FIX/out")"
+    is 130 interrupted && clean interrupted
 }
 audit_skips_while_another_runs() {
     sleep 300 >/dev/null 2>&1 & SLEEPER=$!

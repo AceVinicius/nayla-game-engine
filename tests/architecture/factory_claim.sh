@@ -188,6 +188,11 @@ ready_never_lists_proposed() {
         "$FIX/issues.json" >"$FIX/tmp" && mv "$FIX/tmp" "$FIX/issues.json" || return 1
     listed ready; want "23 12 " || return 1
     listed ready --goals; want "" || return 1
+    # An open proposal does not hold its goal's check back (next-task § 6).
+    world
+    jq 'map(if .number == 22 then .labels = [{name: "proposed"}] else . end)' \
+        "$FIX/issues.json" >"$FIX/tmp" && mv "$FIX/tmp" "$FIX/issues.json" || return 1
+    listed ready --goals; want "20 21 " || return 1
     # A rejected proposal is not a finished task of the goal.
     world
     echo '[{"number":1,"labels":[{"name":"proposed"}]}]' >"$FIX/closed.20.json"
