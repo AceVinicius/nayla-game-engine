@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Runs contract/platform_window, printing its output, and fails unless its
-# windows had the expected native type: a run that fell back to, or was not
+# Runs contract/platform_window, or another test that prints its window's native
+# type, printing its output, and fails unless its windows had the expected native type: a run that fell back to, or was not
 # forced onto, another window system must not pass.
-# usage: window-conformance.sh <build-dir> <native type, e.g. WAYLAND or X11>
+# usage: window-conformance.sh <build-dir> <native type, e.g. WAYLAND or X11> [test regex]
 set -uo pipefail
 
-[ $# -eq 2 ] || { echo "usage: window-conformance.sh <build-dir> <native type>" >&2; exit 2; }
+[ $# -eq 2 ] || [ $# -eq 3 ] || { echo "usage: window-conformance.sh <build-dir> <native type> [test regex]" >&2; exit 2; }
 status=0
-output="$(ctest --test-dir "$1" -R '^contract/platform_window$' -V 2>&1)" || status=$?
+output="$(ctest --test-dir "$1" -R "${3:-^contract/platform_window$}" -V 2>&1)" || status=$?
 printf '%s\n' "$output"
 [ "$status" -eq 0 ] || exit "$status"
 
