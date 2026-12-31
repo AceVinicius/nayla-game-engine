@@ -111,8 +111,7 @@ tree="" child=""
 # The session runs in its own process group: end all of it.
 stop_claude() {
     [ -n "$child" ] && kill -TERM -- "-$child" 2>/dev/null || return 0
-    local i
-    for i in 1 2 3 4 5; do
+    for _ in 1 2 3 4 5; do
         kill -0 -- "-$child" 2>/dev/null || return 0
         sleep 1
     done

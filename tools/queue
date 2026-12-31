@@ -285,7 +285,7 @@ approved() {
             UNLABELLED[pr]=0
             [[ "$labels" == *,proposed,* ]] || return 0
             say "PR $pr parked: issue $issue is labelled proposed (not approved)"
-            settle "$pr" done ;;
+            settle "$pr" "done" ;;
         *)
             UNLABELLED[pr]=$((${UNLABELLED[pr]:-0} + 1))
             retry "$pr" "cannot read the labels of issue $issue" "${UNLABELLED[pr]}" ;;

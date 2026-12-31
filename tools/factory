@@ -491,6 +491,7 @@ warn_unproven() {
 cmd_issue() {
     [ -n "${1:-}" ] || die "usage: factory issue <number>"
     local out
+    # shellcheck disable=SC2016 # jq variables, not shell
     out="$(gh_q issue view "$1" --repo "$REPO" --json number,title,state,body,author,labels \
         -q '[.labels[]?.name] as $labels | if .author.login == "'"$OWNER"'"
             then "#" + (.number|tostring) + " " + .title + " [" + .state + "]"

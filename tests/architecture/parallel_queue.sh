@@ -394,7 +394,7 @@ proposed_issues_are_left_to_the_owner() {
     edit '(.issues[] | .labels) = [{name: "proposed"}]'
     queue; wait $!; RC=$?
     is 0 || return 1
-    did_not '^start' && grep -q 'no open issues' "$FIX/out" || fail "proposed issues counted"
+    did_not '^start' && { grep -q 'no open issues' "$FIX/out" || fail "proposed issues counted"; }
 }
 # held <world> <how the PR would need a session> <why it gets none>
 held() {

@@ -2,6 +2,8 @@
 # Tests of the scheduled audits (rules/tasks.md § Audits): `factory issues` and
 # `propose`, and tools/audit, on a throwaway repository. gh, claude, launchctl
 # and uname are stubs; GitHub and launchd are never reached.
+# The test rows are functions run by name.
+# shellcheck disable=SC2329
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -110,6 +112,7 @@ issues_lists_every_state_and_label() {
     factory issues; is 2 "gh down"
 }
 issues_view_shows_the_proposed_label() {
+    # shellcheck disable=SC2016 # a jq variable, not shell
     local view='{number: 7, title: "t", state: "OPEN", body: "b", author: {login: "owner"}, labels: $l}'
     jq -n --argjson l '[{"name":"proposed"}]' "$view" >"$FIX/view.json"
     factory issue 7; is 0 proposed || return 1
@@ -199,7 +202,7 @@ propose_refuses_while_the_lock_is_held() {
     says 'another propose' && not_created held
     local rc=$?
     kill "$SLEEPER"
-    return $rc
+    return "$rc"
 }
 
 sha_file() { echo "$REPO/.git/audit/qa.sha"; }
@@ -261,9 +264,9 @@ audit_denies_what_the_project_allows() {
             deny="${deny#Bash(}"; deny="${deny% \*)}"
             [[ "$cmd " != "$deny "* ]] || ok=1
         done < <(grep '^Bash(' "$FIX/denied")
-        [ $ok = 1 ] || { fail "$rule is allowed to the audit"; return 1; }
+        [ "$ok" = 1 ] || { fail "$rule is allowed to the audit"; return 1; }
     done < <(jq -r '.permissions.allow[]' "$ROOT/.claude/settings.json" | grep '^Bash(')
-    [ $n -gt 20 ] || fail "only $n rules checked"
+    [ "$n" -gt 20 ] || fail "only $n rules checked"
 }
 audit_failure_records_nothing() {
     echo 1 >"$FIX/exit"
@@ -319,8 +322,8 @@ audit_stops_a_run_that_takes_too_long() {
 audit_interrupted_stops_claude() {
     : >"$FIX/hang"
     "$REPO/tools/audit" qa >"$FIX/out" 2>&1 &
-    local pid=$! i
-    for i in 1 2 3 4 5 6 7 8 9 10; do [ ! -s "$FIX/child" ] || break; sleep 1; done
+    local pid=$!
+    for _ in 1 2 3 4 5 6 7 8 9 10; do [ ! -s "$FIX/child" ] || break; sleep 1; done
     [ -s "$FIX/child" ] || { OUT="$(cat "$FIX/out")"; kill "$pid"; fail "claude not started"; return 1; }
     kill -TERM "$pid"
     gone "$(cat "$FIX/child")" || { fail "claude's child survived"; return 1; }
