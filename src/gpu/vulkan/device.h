@@ -29,4 +29,8 @@ struct GpuDevice {
  * checks. */
 void gpu_vk_device_set_lost(GpuDevice *device, VkResult reason);
 
+/* GPU-012: logs the queued driver messages; every call on a device or its
+ * children does. */
+void gpu_vk_device_flush_messages(const GpuDevice *device);
+
 #endif

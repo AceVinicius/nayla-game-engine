@@ -1,6 +1,7 @@
 /* contract/gpu_resources_memory: the device-memory paths that only the Vulkan
- * backend's private objects can force: a failed memory allocation, memory that
- * is not coherent, and a lost device (GPU-016, GPU-062). */
+ * backend's private objects and this file's Vulkan wrappers can force or see: a
+ * failed memory allocation or binding, memory that is not coherent, and a lost
+ * device (GPU-016, GPU-062). */
 
 #include "src/gpu/vulkan/device.h"
 #include "src/gpu/vulkan/instance.h"
@@ -17,6 +18,44 @@
 
 static const GpuBufferDesc READBACK = {4096, GPU_BUFFER_USAGE_COPY_DESTINATION, GPU_MEMORY_READBACK};
 static const GpuTextureDesc TARGET = {64, 32, GPU_FORMAT_RGBA8_UNORM, GPU_TEXTURE_USAGE_RENDER_TARGET};
+
+/* The backend's calls of these functions come here: the executable's definition
+ * wins over the loader's. Each forwards to the driver unless a result is forced. */
+static struct {
+    VkResult allocate, bind, invalidate; /* VK_SUCCESS: forward */
+    uint32_t flushes, invalidates;
+} calls;
+
+#define NEXT(device, name) ((PFN_##name)vkGetDeviceProcAddr(device, #name))
+
+VKAPI_ATTR VkResult VKAPI_CALL vkAllocateMemory(VkDevice device, const VkMemoryAllocateInfo *info,
+                                                const VkAllocationCallbacks *allocator, VkDeviceMemory *memory) {
+    return calls.allocate != VK_SUCCESS ? calls.allocate
+                                        : NEXT(device, vkAllocateMemory)(device, info, allocator, memory);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkBindBufferMemory(VkDevice device, VkBuffer buffer, VkDeviceMemory memory,
+                                                  VkDeviceSize offset) {
+    return calls.bind != VK_SUCCESS ? calls.bind : NEXT(device, vkBindBufferMemory)(device, buffer, memory, offset);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkBindImageMemory(VkDevice device, VkImage image, VkDeviceMemory memory,
+                                                 VkDeviceSize offset) {
+    return calls.bind != VK_SUCCESS ? calls.bind : NEXT(device, vkBindImageMemory)(device, image, memory, offset);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkFlushMappedMemoryRanges(VkDevice device, uint32_t count,
+                                                         const VkMappedMemoryRange *ranges) {
+    calls.flushes++;
+    return NEXT(device, vkFlushMappedMemoryRanges)(device, count, ranges);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkInvalidateMappedMemoryRanges(VkDevice device, uint32_t count,
+                                                              const VkMappedMemoryRange *ranges) {
+    calls.invalidates++;
+    return calls.invalidate != VK_SUCCESS ? calls.invalidate
+                                          : NEXT(device, vkInvalidateMappedMemoryRanges)(device, count, ranges);
+}
 
 /* Needs no GPU: the driver's memory types are untrusted data. */
 static int selection(void) {
@@ -87,9 +126,70 @@ static int failed_memory(GpuDevice *device, GpuTestLog *log) {
     return 0;
 }
 
-/* Calls on coherent memory are valid too, so the path for other memory runs on
- * every driver. */
-static int not_coherent(GpuDevice *device) {
+/* A driver error from the allocation or the binding: the buffer or image, and
+ * the memory already made, are released. One ERROR per create. */
+static int failed_calls(GpuDevice *device, GpuTestLog *log) {
+    const struct {
+        VkResult allocate, bind;
+        EngineResult expected;
+    } cases[] = {
+        {VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_SUCCESS, ENGINE_RESULT_OUT_OF_MEMORY},
+        {VK_ERROR_UNKNOWN, VK_SUCCESS, ENGINE_RESULT_NOT_SUPPORTED},
+        {VK_SUCCESS, VK_ERROR_OUT_OF_HOST_MEMORY, ENGINE_RESULT_OUT_OF_MEMORY},
+        {VK_SUCCESS, VK_ERROR_UNKNOWN, ENGINE_RESULT_NOT_SUPPORTED},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        const uint32_t errors = log->errors;
+        calls.allocate = cases[i].allocate;
+        calls.bind = cases[i].bind;
+        CHECK(fails(device, cases[i].expected) == 0, "driver error %u", (unsigned)i);
+        calls.allocate = VK_SUCCESS;
+        calls.bind = VK_SUCCESS;
+        CHECK(log->errors == errors + 4 * GPU_TEST_ERROR_RECORDS, "%u errors logged",
+              (unsigned)(log->errors - errors));
+        log->errors = errors; /* expected */
+    }
+    return 0;
+}
+
+/* GPU-062: memory that is not coherent is invalidated once per map and flushed
+ * once per unmap; coherent memory needs neither. The calls are valid on coherent
+ * memory too, so both paths run on every driver. */
+static int coherence(GpuDevice *device, bool coherent) {
+    const VkPhysicalDeviceMemoryProperties memory = device->memory;
+    for (uint32_t i = 0; i < VK_MAX_MEMORY_TYPES; i++) {
+        VkMemoryPropertyFlags *flags = &device->memory.memoryTypes[i].propertyFlags;
+        *flags = coherent ? *flags | COHERENT : *flags & ~(VkMemoryPropertyFlags)COHERENT;
+    }
+    GpuBuffer *buffer = NULL;
+    CHECK_OK(gpu_buffer_create(&buffer, device, engine_default_allocator(), &READBACK));
+    device->memory = memory;
+    CHECK(buffer->coherent == coherent, "coherent is %d", (int)buffer->coherent);
+    calls.flushes = 0;
+    calls.invalidates = 0;
+    const uint32_t each = coherent ? 0 : 1;
+    uint8_t *bytes = NULL;
+    for (uint32_t round = 1; round <= 2; round++) {
+        CHECK_OK(gpu_buffer_map(buffer, 1, 4, &bytes));
+        CHECK(calls.invalidates == round * each && calls.flushes == (round - 1) * each,
+              "after map %u: %u invalidates, %u flushes", (unsigned)round, (unsigned)calls.invalidates,
+              (unsigned)calls.flushes);
+        if (round == 1) {
+            bytes[0] = 42;
+        }
+        CHECK(bytes[0] == 42, "read %u", (unsigned)bytes[0]);
+        gpu_buffer_unmap(buffer);
+        gpu_buffer_unmap(buffer); /* unmapped: nothing to flush */
+        CHECK(calls.invalidates == round * each && calls.flushes == round * each,
+              "after unmap %u: %u invalidates, %u flushes", (unsigned)round, (unsigned)calls.invalidates,
+              (unsigned)calls.flushes);
+    }
+    gpu_buffer_destroy(buffer);
+    return 0;
+}
+
+/* A failed invalidate fails the map and leaves the buffer unmapped. */
+static int failed_invalidate(GpuDevice *device, GpuTestLog *log) {
     const VkPhysicalDeviceMemoryProperties memory = device->memory;
     for (uint32_t i = 0; i < VK_MAX_MEMORY_TYPES; i++) {
         device->memory.memoryTypes[i].propertyFlags &= ~(VkMemoryPropertyFlags)COHERENT;
@@ -97,14 +197,17 @@ static int not_coherent(GpuDevice *device) {
     GpuBuffer *buffer = NULL;
     CHECK_OK(gpu_buffer_create(&buffer, device, engine_default_allocator(), &READBACK));
     device->memory = memory;
-    CHECK(!buffer->coherent, "the buffer is still coherent");
-    uint8_t *bytes = NULL;
-    CHECK_OK(gpu_buffer_map(buffer, 1, 4, &bytes));
-    bytes[0] = 42;
-    gpu_buffer_unmap(buffer);
-    CHECK_OK(gpu_buffer_map(buffer, 1, 1, &bytes));
-    CHECK(bytes[0] == 42, "read %u", (unsigned)bytes[0]);
-    gpu_buffer_unmap(buffer);
+    const uint32_t errors = log->errors;
+    calls.invalidate = VK_ERROR_MEMORY_MAP_FAILED;
+    uint8_t *bytes = POISON(uint8_t);
+    EXPECT(gpu_buffer_map(buffer, 0, 1, &bytes), ENGINE_RESULT_NOT_SUPPORTED);
+    calls.invalidate = VK_SUCCESS;
+    CHECK(bytes == NULL, "mapping not reset");
+    CHECK(log->errors == errors + GPU_TEST_ERROR_RECORDS, "%u errors logged", (unsigned)(log->errors - errors));
+    CHECK(!GPU_TEST_ERROR_RECORDS || strstr(log->last, "VK_ERROR_MEMORY_MAP_FAILED") != NULL, "not named: %s",
+          log->last);
+    log->errors = errors; /* expected */
+    CHECK_OK(gpu_buffer_map(buffer, 0, 1, &bytes)); /* the layer reports it if it is still mapped */
     gpu_buffer_destroy(buffer);
     return 0;
 }
@@ -170,7 +273,8 @@ int main(void) {
         status = GPU_TEST_FAIL;
     }
     if (status == 0) {
-        status = failed_memory(device, &log) || not_coherent(device) || lost(device, &log);
+        status = failed_memory(device, &log) || failed_calls(device, &log) || coherence(device, true) ||
+                 coherence(device, false) || failed_invalidate(device, &log) || lost(device, &log);
     }
     gpu_device_destroy(device);
     gpu_instance_destroy(instance);

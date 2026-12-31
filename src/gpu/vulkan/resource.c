@@ -10,10 +10,6 @@
 #include "src/gpu/vulkan/resource.h"
 #include "src/gpu/vulkan/select.h"
 
-static void flush_messages(const GpuDevice *device) {
-    gpu_vk_messages_flush(&device->instance->messages, device->instance->logger);
-}
-
 /* A failed driver call after the device exists (GPU-011, GPU-016). */
 static EngineResult fail(GpuDevice *device, const char *what, VkResult driver) {
     if (driver == VK_ERROR_DEVICE_LOST) {
@@ -100,7 +96,7 @@ static EngineResult build_buffer(GpuBuffer *buffer) {
 EngineResult gpu_buffer_create(GpuBuffer **out, GpuDevice *device, const EngineAllocator *allocator, const GpuBufferDesc *desc) {
     GPU_RESET(out, NULL);
     if (device) {
-        flush_messages(device);
+        gpu_vk_device_flush_messages(device);
     }
     /* The one pair of part 1 (GPU-040). */
     if (!out || !device || !gpu_allocator_is_usable(allocator) || !desc || desc->size == 0 ||
@@ -122,10 +118,10 @@ EngineResult gpu_buffer_create(GpuBuffer **out, GpuDevice *device, const EngineA
     const EngineResult result = build_buffer(buffer);
     if (result != ENGINE_RESULT_SUCCESS) {
         release_buffer(buffer);
-        flush_messages(device);
+        gpu_vk_device_flush_messages(device);
         return result;
     }
-    flush_messages(device);
+    gpu_vk_device_flush_messages(device);
     device->child_count++;
     *out = buffer;
     return ENGINE_RESULT_SUCCESS;
@@ -138,7 +134,7 @@ void gpu_buffer_destroy(GpuBuffer *buffer) {
     GpuDevice *device = buffer->device;
     release_buffer(buffer);
     device->child_count--;
-    flush_messages(device);
+    gpu_vk_device_flush_messages(device);
 }
 
 /* The whole allocation, so no range has to meet nonCoherentAtomSize. */
@@ -167,7 +163,7 @@ static EngineResult map_memory(GpuBuffer *buffer, void **out) {
 EngineResult gpu_buffer_map(GpuBuffer *buffer, uint64_t offset, uint64_t size, uint8_t **out) {
     GPU_RESET(out, NULL);
     if (buffer) {
-        flush_messages(buffer->device);
+        gpu_vk_device_flush_messages(buffer->device);
     }
     /* GPU-041: never computed as a sum. */
     if (!buffer || !out || size == 0 || offset > buffer->size || size > buffer->size - offset) {
@@ -186,7 +182,7 @@ EngineResult gpu_buffer_map(GpuBuffer *buffer, uint64_t offset, uint64_t size, u
 #endif
     void *memory = NULL;
     const EngineResult result = map_memory(buffer, &memory);
-    flush_messages(buffer->device);
+    gpu_vk_device_flush_messages(buffer->device);
     if (result != ENGINE_RESULT_SUCCESS) {
         return result;
     }
@@ -212,7 +208,7 @@ void gpu_buffer_unmap(GpuBuffer *buffer) {
         vkUnmapMemory(device->vk, buffer->memory);
         buffer->mapped = false;
     }
-    flush_messages(device);
+    gpu_vk_device_flush_messages(device);
 }
 
 static void release_texture(GpuTexture *texture) {
@@ -259,7 +255,7 @@ static EngineResult build_texture(GpuTexture *texture) {
 EngineResult gpu_texture_create(GpuTexture **out, GpuDevice *device, const EngineAllocator *allocator, const GpuTextureDesc *desc) {
     GPU_RESET(out, NULL);
     if (device) {
-        flush_messages(device);
+        gpu_vk_device_flush_messages(device);
     }
     const uint32_t usages = GPU_TEXTURE_USAGE_RENDER_TARGET | GPU_TEXTURE_USAGE_COPY_SOURCE;
     if (!out || !device || !gpu_allocator_is_usable(allocator) || !desc || desc->width == 0 || desc->height == 0 ||
@@ -283,10 +279,10 @@ EngineResult gpu_texture_create(GpuTexture **out, GpuDevice *device, const Engin
     const EngineResult result = build_texture(texture);
     if (result != ENGINE_RESULT_SUCCESS) {
         release_texture(texture);
-        flush_messages(device);
+        gpu_vk_device_flush_messages(device);
         return result;
     }
-    flush_messages(device);
+    gpu_vk_device_flush_messages(device);
     device->child_count++;
     *out = texture;
     return ENGINE_RESULT_SUCCESS;
@@ -299,5 +295,5 @@ void gpu_texture_destroy(GpuTexture *texture) {
     GpuDevice *device = texture->device;
     release_texture(texture);
     device->child_count--;
-    flush_messages(device);
+    gpu_vk_device_flush_messages(device);
 }
