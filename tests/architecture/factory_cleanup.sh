@@ -1,6 +1,8 @@
 #!/bin/bash
 # Tests of `tools/factory cleanup` (rules/tooling.md) on a throwaway clone. GitHub
 # is never reached: origin is a local bare repository and a stub `gh` is on PATH.
+# The test rows are functions run by name.
+# shellcheck disable=SC2329
 set -uo pipefail
 
 FACTORY="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/tools/factory"
@@ -111,6 +113,7 @@ cleanup_merged() {
 # main is kept even when no worktree has it checked out.
 cleanup_keeps_main() {
     run cleanup
+    # shellcheck disable=SC2015 # fail is meant for either test failing
     [ "$RC" -eq 0 ] && grep -qw main <<<"$(branches)" || fail "exit $RC or main deleted"
 }
 # Without the PR list only what origin/main holds is known to be merged.
