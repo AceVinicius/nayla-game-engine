@@ -76,6 +76,8 @@ The main session is the most expensive context. **Delegate**: code edits, builds
 
 Spec/architecture: `docs/`. Work: GitHub issues. Behavior: source + tests. Decisions: ADRs.
 
+Every issue (tasks and goals) is added to the project and assigned to the GitHub account doing the development, never a hardcoded login: `gh issue create --assignee @me --project "Nayla Game Engine" …`. When starting work on an issue (after `tools/factory claim`): `gh issue edit <n> --add-assignee @me`, and `--remove-assignee` anyone else on it.
+
 ## Compact Instructions
 
 Keep: open issue and PR numbers with state, branches, agent names in use, rulings, questions for the owner. Drop tool output, diffs, file contents, finished tasks.
