@@ -16,6 +16,7 @@ Defects that reached review or Copilot more than once. Implementers check each c
 ## C and tests
 - **Lifetime**: no use of a pointer after its object is freed or shut down, not even `ptr != NULL` (the value is indeterminate).
 - **Vacuous tests**: poison out-parameters before a call that should fail; make sure a poison or default value cannot satisfy the check; counters must not be cumulative across cycles; show the subject ran (e.g. the injected allocator was used).
+- **Untested requirements**: every stated requirement and every bug fix has a test that fails without it; go through the issue's requirements one by one, not only its acceptance criteria.
 - **Padding**: no `memcmp` over structs that were assigned; compare fields.
 - **Portability**: GCC vs Clang vs MSVC warnings, C17 vs C23 constructs, feature-test macros, process-global library state.
 
