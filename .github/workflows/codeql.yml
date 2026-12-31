@@ -7,9 +7,61 @@ on:
   schedule:
     - cron: "17 4 * * 1"
 
+env:
+  CMAKE_VERSION: "4.5.1"
+  NINJA_VERSION: "1.13.2"
+
 jobs:
   analyze:
     name: CodeQL (c-cpp)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The project requires a recent CMake (see CMakeLists.txt); keep these
+      # versions in step with ci.yml.
+      - name: Install CMake and Ninja
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install "cmake==$CMAKE_VERSION" "ninja==$NINJA_VERSION"
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+
+      # The build dependencies of ci.yml's Linux jobs (ADR-012 follow-up 2,
+      # ADR-013). Nothing runs here, so no display server, driver or layer.
+      - name: Install Linux backend dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libx11-dev libwayland-dev libwayland-bin wayland-protocols libdecor-0-dev libdecor-0-plugin-1-gtk- libvulkan-dev
+
+      # build-mode manual: CodeQL analyzes what the steps between init and analyze
+      # compile. https://docs.github.com/en/code-security/code-scanning/creating-an-advanced-setup-for-code-scanning/codeql-code-scanning-for-compiled-languages
+      # queries: security-extended is a built-in suite. https://docs.github.com/en/code-security/code-scanning/creating-an-advanced-setup-for-code-scanning/customizing-your-advanced-setup-for-code-scanning
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: c-cpp
+          build-mode: manual
+          queries: security-extended
+
+      # The backends are named so that a changed default cannot silently drop
+      # them from the analysis; a missing dependency fails the configure.
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DNAYLA_PLATFORM_BACKEND=linux -DNAYLA_GPU_BACKEND=vulkan
+          cmake --build build
+
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: "/language:c-cpp"
+
+  # The build above is Linux-only. This reads the whole tree without building,
+  # so the win32 and macOS sources and the _WIN32 branches are analyzed too.
+  analyze-no-build:
+    name: CodeQL (c-cpp, no build)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -22,7 +74,8 @@ jobs:
         with:
           languages: c-cpp
           build-mode: none
+          queries: security-extended
 
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
-          category: "/language:c-cpp"
+          category: "/language:c-cpp/none"
