@@ -1,8 +1,12 @@
-/* contract/gpu_commands_driver: what only forced driver results show about
- * recording, submission and waiting: an unfinished submission, a timeout, failed
- * calls and a lost device (GPU-016, GPU-050, GPU-060, GPU-061). */
+/* contract/gpu_commands_driver: what only forced driver results and watched
+ * driver calls show about recording, submission and waiting: an unfinished
+ * submission, a timeout, failed calls, barriers and a lost device (GPU-016,
+ * GPU-050, GPU-060, GPU-061, GPU-062). */
+
+#include <string.h>
 
 #include "src/gpu/vulkan/device.h"
+#include "src/gpu/vulkan/resource.h"
 #include "tests/gpu/gpu_test.h"
 #include "tests/gpu/tracker.h"
 
@@ -22,6 +26,21 @@ static struct {
     uint32_t images;     /* destroyed */
 } waits;
 
+/* The barriers recorded, for the order validation cannot see (GPU-062) or that
+ * a fast driver hides. */
+static struct {
+    /* Of the current recording. */
+    uint32_t copies, passes;
+    bool host, copy, pass; /* a barrier to the host, a copy, a pass is noted */
+    VkImage pass_image;    /* of the noted pass barrier */
+} noted;
+
+static struct {
+    uint32_t flushed, unflushed;           /* ends of recordings with a copy */
+    uint32_t later_copies, unordered_copies;
+    uint32_t later_passes, unordered_passes;
+} order;
+
 #define NEXT(device, name) ((PFN_##name)vkGetDeviceProcAddr(device, #name))
 
 static VkDevice current; /* for the calls that take no VkDevice */
@@ -32,14 +51,65 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateCommandPool(VkDevice device, const VkComm
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkBeginCommandBuffer(VkCommandBuffer commands, const VkCommandBufferBeginInfo *info) {
+    memset(&noted, 0, sizeof noted);
     return calls.begin != VK_SUCCESS ? calls.begin : NEXT(current, vkBeginCommandBuffer)(commands, info);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkEndCommandBuffer(VkCommandBuffer commands) {
+    if (noted.copies != 0) {
+        *(noted.host ? &order.flushed : &order.unflushed) += 1;
+    }
     /* Ended even when the failure is forced: a buffer left recording could not
      * be begun again. */
     const VkResult driver = NEXT(current, vkEndCommandBuffer)(commands);
     return calls.end != VK_SUCCESS ? calls.end : driver;
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdPipelineBarrier2(VkCommandBuffer commands, const VkDependencyInfo *info) {
+    for (uint32_t i = 0; i < info->memoryBarrierCount; i++) {
+        const VkMemoryBarrier2 *barrier = &info->pMemoryBarriers[i];
+        if ((barrier->srcStageMask & VK_PIPELINE_STAGE_2_COPY_BIT) &&
+            (barrier->srcAccessMask & VK_ACCESS_2_TRANSFER_WRITE_BIT)) {
+            noted.host |= (barrier->dstStageMask & VK_PIPELINE_STAGE_2_HOST_BIT) &&
+                              (barrier->dstAccessMask & VK_ACCESS_2_HOST_READ_BIT);
+            noted.copy |= (barrier->dstStageMask & VK_PIPELINE_STAGE_2_COPY_BIT) &&
+                              (barrier->dstAccessMask & VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        }
+    }
+    /* A target's writes before its next pass: the only image barrier that keeps
+     * the attachment layout on both sides. */
+    for (uint32_t i = 0; i < info->imageMemoryBarrierCount; i++) {
+        const VkImageMemoryBarrier2 *barrier = &info->pImageMemoryBarriers[i];
+        if (barrier->oldLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL &&
+            barrier->newLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL &&
+            (barrier->srcStageMask & VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT) &&
+            (barrier->srcAccessMask & VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT) &&
+            (barrier->dstStageMask & VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT) &&
+            (barrier->dstAccessMask & VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT)) {
+            noted.pass = true;
+            noted.pass_image = barrier->image;
+        }
+    }
+    NEXT(current, vkCmdPipelineBarrier2)(commands, info);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdBeginRendering(VkCommandBuffer commands, const VkRenderingInfo *info) {
+    if (noted.passes++ != 0) {
+        order.later_passes++;
+        order.unordered_passes += !noted.pass;
+    }
+    noted.pass = false;
+    NEXT(current, vkCmdBeginRendering)(commands, info);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkCmdCopyImageToBuffer(VkCommandBuffer commands, VkImage image, VkImageLayout layout,
+                                                  VkBuffer buffer, uint32_t count, const VkBufferImageCopy *regions) {
+    if (noted.copies++ != 0) {
+        order.later_copies++;
+        order.unordered_copies += !noted.copy;
+    }
+    noted.copy = noted.host = false;
+    NEXT(current, vkCmdCopyImageToBuffer)(commands, image, layout, buffer, count, regions);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(VkQueue queue, uint32_t count, const VkSubmitInfo2 *submits,
@@ -226,6 +296,52 @@ static int destroy_waits(GpuDevice *device, GpuTestLog *log) {
     return 0;
 }
 
+/* Two passes on one target, then two copies to the same bytes: each second one
+ * is ordered after the first, and the copies reach the host (GPU-062). */
+static int ordering(GpuDevice *device) {
+    GpuQueue *queue = gpu_device_get_queue(device);
+    const GpuTextureDesc desc = {8, 8, GPU_FORMAT_RGBA8_UNORM,
+                                 GPU_TEXTURE_USAGE_RENDER_TARGET | GPU_TEXTURE_USAGE_COPY_SOURCE};
+    const GpuBufferDesc bytes = {UINT64_C(8) * 256, GPU_BUFFER_USAGE_COPY_DESTINATION, GPU_MEMORY_READBACK};
+    GpuTexture *texture = NULL;
+    GpuBuffer *buffer = NULL;
+    GpuCommandBuffer *cmd = NULL;
+    CHECK_OK(gpu_texture_create(&texture, device, engine_default_allocator(), &desc));
+    CHECK_OK(gpu_buffer_create(&buffer, device, engine_default_allocator(), &bytes));
+    CHECK_OK(gpu_command_buffer_create(&cmd, device, engine_default_allocator()));
+    memset(&order, 0, sizeof order);
+
+    CHECK_OK(gpu_cmd_begin(cmd));
+    const GpuRenderPassDesc pass = {texture, {0, 0, 0, 0}};
+    for (int i = 0; i < 2; i++) {
+        CHECK_OK(gpu_cmd_begin_render_pass(cmd, &pass));
+        CHECK_OK(gpu_cmd_end_render_pass(cmd));
+    }
+    CHECK_OK(gpu_cmd_transition_texture(cmd, texture, GPU_TEXTURE_STATE_RENDER_TARGET,
+                                        GPU_TEXTURE_STATE_COPY_SOURCE));
+    const GpuTextureToBufferCopy copy = {texture, buffer, 0, 0, 0, 8, 8, 256, 0};
+    CHECK_OK(gpu_cmd_copy_texture_to_buffer(cmd, &copy));
+    CHECK_OK(gpu_cmd_copy_texture_to_buffer(cmd, &copy));
+    CHECK_OK(gpu_cmd_end(cmd));
+    CHECK(order.later_passes == 1 && order.unordered_passes == 0, "passes: %u later, %u unordered",
+          (unsigned)order.later_passes, (unsigned)order.unordered_passes);
+    CHECK(order.later_copies == 1 && order.unordered_copies == 0, "copies: %u later, %u unordered",
+          (unsigned)order.later_copies, (unsigned)order.unordered_copies);
+    CHECK(order.flushed == 1 && order.unflushed == 0, "host: %u flushed, %u not", (unsigned)order.flushed,
+          (unsigned)order.unflushed);
+
+    CHECK(noted.pass_image == texture->vk, "the pass barrier is of another image");
+
+    uint64_t value = 0;
+    CHECK_OK(gpu_queue_submit(queue, cmd, &value));
+    bool reached = false;
+    CHECK_OK(gpu_queue_wait(queue, value, UINT64_MAX, &reached));
+    gpu_command_buffer_destroy(cmd);
+    gpu_buffer_destroy(buffer);
+    gpu_texture_destroy(texture);
+    return 0;
+}
+
 /* GPU-016: the loss a submission detects is sticky; argument and state checks
  * still come first; destroy stays valid. */
 static int lost(GpuDevice *device, GpuTestLog *log) {
@@ -302,7 +418,8 @@ int main(void) {
     }
     if (status == 0) {
         current = device->vk;
-        status = failures(device, &log) || destroy_waits(device, &log) || lost(device, &log);
+        status = failures(device, &log) || destroy_waits(device, &log) || ordering(device) ||
+                 lost(device, &log);
     }
     gpu_device_destroy(device);
     gpu_instance_destroy(instance);
