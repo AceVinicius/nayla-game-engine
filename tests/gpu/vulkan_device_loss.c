@@ -89,7 +89,7 @@ static int swapchain(GpuAdapter *adapter) {
         CHECK_OK(result);
         GpuCapabilities capabilities = {0};
         CHECK_OK(gpu_device_get_capabilities(device, &capabilities));
-        CHECK(capabilities.flags == (wanted[i] ? GPU_CAPABILITY_PRESENT : 0u), "round %u: flags 0x%x", (unsigned)i,
+        CHECK(capabilities.flags == (GPU_CAPABILITY_SHADER_SPIRV | (wanted[i] ? GPU_CAPABILITY_PRESENT : 0u)), "round %u: flags 0x%x", (unsigned)i,
               (unsigned)capabilities.flags);
         CHECK(!wanted[i] || vkGetDeviceProcAddr(device->vk, "vkCreateSwapchainKHR") != NULL,
               "PRESENT without the swapchain extension");

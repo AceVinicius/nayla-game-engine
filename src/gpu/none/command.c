@@ -49,6 +49,25 @@ EngineResult gpu_cmd_copy_texture_to_buffer(GpuCommandBuffer *cmd, const GpuText
     return ENGINE_RESULT_INVALID_ARGUMENT;
 }
 
+EngineResult gpu_cmd_bind_pipeline(GpuCommandBuffer *cmd, GpuPipeline *pipeline) {
+    (void)cmd;
+    (void)pipeline;
+    return ENGINE_RESULT_INVALID_ARGUMENT;
+}
+
+EngineResult gpu_cmd_bind_vertex_buffer(GpuCommandBuffer *cmd, GpuBuffer *buffer, uint64_t offset) {
+    (void)cmd;
+    (void)buffer;
+    (void)offset;
+    return ENGINE_RESULT_INVALID_ARGUMENT;
+}
+
+EngineResult gpu_cmd_draw(GpuCommandBuffer *cmd, uint32_t vertex_count) {
+    (void)cmd;
+    (void)vertex_count;
+    return ENGINE_RESULT_INVALID_ARGUMENT;
+}
+
 EngineResult gpu_queue_submit(GpuQueue *queue, GpuCommandBuffer *cmd, uint64_t *out_value) {
     (void)queue;
     (void)cmd;

@@ -1,4 +1,4 @@
-/* Buffers and textures of engine_gpu_none: without a device there are none, so
+/* Buffers, textures, shaders and pipelines of engine_gpu_none: without a device there are none, so
  * each function follows its NULL rule (GPU-014, GPU-015, GPU-026). */
 
 #include "src/gpu/args.h"
@@ -37,4 +37,28 @@ EngineResult gpu_texture_create(GpuTexture **out, GpuDevice *device, const Engin
 
 void gpu_texture_destroy(GpuTexture *texture) {
     (void)texture;
+}
+
+EngineResult gpu_shader_create(GpuShader **out, GpuDevice *device, const EngineAllocator *allocator, const GpuShaderDesc *desc) {
+    GPU_RESET(out, NULL);
+    (void)device;
+    (void)allocator;
+    (void)desc;
+    return ENGINE_RESULT_INVALID_ARGUMENT;
+}
+
+void gpu_shader_destroy(GpuShader *shader) {
+    (void)shader;
+}
+
+EngineResult gpu_graphics_pipeline_create(GpuPipeline **out, GpuDevice *device, const EngineAllocator *allocator, const GpuGraphicsPipelineDesc *desc) {
+    GPU_RESET(out, NULL);
+    (void)device;
+    (void)allocator;
+    (void)desc;
+    return ENGINE_RESULT_INVALID_ARGUMENT;
+}
+
+void gpu_pipeline_destroy(GpuPipeline *pipeline) {
+    (void)pipeline;
 }

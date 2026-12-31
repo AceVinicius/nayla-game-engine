@@ -15,6 +15,14 @@ typedef enum {
     GPU_VK_COMMANDS_SUBMITTED,
 } GpuVkCommandState;
 
+/* What the current pass has bound (GPU-121 .. GPU-123). Copied, so no pointer
+ * to a bound object is kept. */
+typedef struct {
+    int32_t format;           /* of the pass's target */
+    uint32_t stride, end;     /* of the pipeline; stride 0: none */
+    uint64_t available;       /* bytes of the vertex buffer from its offset; 0: none */
+} GpuVkBindings;
+
 /* One pool each. `prologue` carries the first layout transitions of new
  * textures and is submitted ahead of `vk`, so submitting allocates nothing. */
 struct GpuCommandBuffer {
@@ -24,6 +32,7 @@ struct GpuCommandBuffer {
     VkCommandBuffer vk, prologue;
     uint64_t value; /* of the submission; meaningful when SUBMITTED */
     GpuVkCommandState state;
+    GpuVkBindings bound;
 };
 
 /* Waits for the submission of `value`. False: it may still be pending, and what

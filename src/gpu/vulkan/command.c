@@ -5,6 +5,7 @@
 #include "src/gpu/args.h"
 #include "src/gpu/vulkan/command.h"
 #include "src/gpu/vulkan/device.h"
+#include "src/gpu/vulkan/pipeline.h"
 #include "src/gpu/vulkan/resource.h"
 
 /* How an image is used on one side of a barrier. */
@@ -279,6 +280,12 @@ EngineResult gpu_cmd_begin_render_pass(GpuCommandBuffer *cmd, const GpuRenderPas
         .pColorAttachments = &attachment,
     };
     vkCmdBeginRendering(cmd->vk, &info);
+    /* GPU-113: the whole target; the negative height puts y = 1 at row 0. */
+    const float width = (float)target->desc.width, height = (float)target->desc.height;
+    const VkViewport viewport = {0.0f, height, width, -height, 0.0f, 1.0f};
+    vkCmdSetViewport(cmd->vk, 0, 1, &viewport);
+    vkCmdSetScissor(cmd->vk, 0, 1, &info.renderArea);
+    cmd->bound = (GpuVkBindings){.format = target->desc.format}; /* bindings end with the pass */
     cmd->state = GPU_VK_COMMANDS_IN_PASS;
     gpu_vk_device_flush_messages(cmd->device);
     return ENGINE_RESULT_SUCCESS;
@@ -304,7 +311,8 @@ static bool copy_is_valid(const GpuCommandBuffer *cmd, const GpuTextureToBufferC
     const GpuTexture *source = copy->source;
     const GpuBuffer *destination = copy->destination;
     if (!source || !destination || copy->reserved != 0 || source->device != cmd->device ||
-        destination->device != cmd->device || !(source->desc.usage & GPU_TEXTURE_USAGE_COPY_SOURCE)) {
+        destination->device != cmd->device || !(source->desc.usage & GPU_TEXTURE_USAGE_COPY_SOURCE) ||
+        destination->usage != GPU_BUFFER_USAGE_COPY_DESTINATION) {
         return false;
     }
     if (copy->width == 0 || copy->height == 0 || copy->x > source->desc.width ||
@@ -349,6 +357,65 @@ EngineResult gpu_cmd_copy_texture_to_buffer(GpuCommandBuffer *cmd, const GpuText
                            1, &region);
     gpu_vk_device_flush_messages(cmd->device);
     return ENGINE_RESULT_SUCCESS;
+}
+
+EngineResult gpu_cmd_bind_pipeline(GpuCommandBuffer *cmd, GpuPipeline *pipeline) {
+    if (cmd) {
+        gpu_vk_device_flush_messages(cmd->device);
+    }
+    if (!cmd || !pipeline || pipeline->device != cmd->device) {
+        return ENGINE_RESULT_INVALID_ARGUMENT;
+    }
+    /* GPU-121: the format is the pass's, so the state comes first. */
+    if (cmd->state == GPU_VK_COMMANDS_IN_PASS && pipeline->color_format != cmd->bound.format) {
+        return ENGINE_RESULT_INVALID_ARGUMENT;
+    }
+    const EngineResult result = require(cmd, GPU_VK_COMMANDS_IN_PASS);
+    if (result == ENGINE_RESULT_SUCCESS) {
+        vkCmdBindPipeline(cmd->vk, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->vk);
+        cmd->bound.stride = pipeline->stride;
+        cmd->bound.end = pipeline->end;
+        gpu_vk_device_flush_messages(cmd->device);
+    }
+    return result;
+}
+
+EngineResult gpu_cmd_bind_vertex_buffer(GpuCommandBuffer *cmd, GpuBuffer *buffer, uint64_t offset) {
+    if (cmd) {
+        gpu_vk_device_flush_messages(cmd->device);
+    }
+    if (!cmd || !buffer || buffer->device != cmd->device || buffer->usage != GPU_BUFFER_USAGE_VERTEX ||
+        offset % 4 != 0 || offset >= buffer->size) {
+        return ENGINE_RESULT_INVALID_ARGUMENT;
+    }
+    const EngineResult result = require(cmd, GPU_VK_COMMANDS_IN_PASS);
+    if (result == ENGINE_RESULT_SUCCESS) {
+        vkCmdBindVertexBuffers(cmd->vk, 0, 1, &buffer->vk, &offset);
+        cmd->bound.available = buffer->size - offset;
+        gpu_vk_device_flush_messages(cmd->device);
+    }
+    return result;
+}
+
+EngineResult gpu_cmd_draw(GpuCommandBuffer *cmd, uint32_t vertex_count) {
+    if (cmd) {
+        gpu_vk_device_flush_messages(cmd->device);
+    }
+    if (!cmd || vertex_count == 0 || vertex_count % 3 != 0) {
+        return ENGINE_RESULT_INVALID_ARGUMENT;
+    }
+    if (cmd->state != GPU_VK_COMMANDS_IN_PASS || cmd->bound.stride == 0 || cmd->bound.available == 0) {
+        return ENGINE_RESULT_INVALID_STATE;
+    }
+    EngineResult result = gpu_draw_fits(vertex_count, cmd->bound.stride, cmd->bound.end, cmd->bound.available);
+    if (result == ENGINE_RESULT_SUCCESS) {
+        result = require(cmd, GPU_VK_COMMANDS_IN_PASS); /* loss */
+    }
+    if (result == ENGINE_RESULT_SUCCESS) {
+        vkCmdDraw(cmd->vk, vertex_count, 1, 0, 0);
+        gpu_vk_device_flush_messages(cmd->device);
+    }
+    return result;
 }
 
 /* The first transition of every texture that has had none (GPU-045). */

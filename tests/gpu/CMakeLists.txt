@@ -15,15 +15,16 @@ endforeach()
 # ADR-013 Decision 5: a test that needs a GPU is registered only when
 # NAYLA_GPU_BACKEND is a real backend, so a none build has nothing to skip.
 if(NOT NAYLA_GPU_BACKEND STREQUAL "none")
-  foreach(_name IN ITEMS instance device resources offscreen)
+  foreach(_name IN ITEMS instance device resources offscreen triangle)
     add_executable(test_gpu_${_name} ${_name}.c)
     nayla_target_warnings(test_gpu_${_name})
     target_link_libraries(test_gpu_${_name} PRIVATE engine_gpu)
     add_test(NAME contract/gpu_${_name} COMMAND test_gpu_${_name})
     set_tests_properties(contract/gpu_${_name} PROPERTIES SKIP_RETURN_CODE 77)
   endforeach()
+  target_sources(test_gpu_triangle PRIVATE shaders/triangle_spv.c)
   # A wait that never returns is a failure, not a stuck run.
-  set_tests_properties(contract/gpu_offscreen PROPERTIES TIMEOUT 120)
+  set_tests_properties(contract/gpu_offscreen contract/gpu_triangle PROPERTIES TIMEOUT 120)
 endif()
 
 if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
@@ -43,7 +44,7 @@ if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
   add_test(NAME contract/gpu_device_loss COMMAND test_gpu_device_loss)
   set_tests_properties(contract/gpu_device_loss PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 
-  add_executable(test_gpu_resources_memory vulkan_resources.c)
+  add_executable(test_gpu_resources_memory vulkan_resources.c shaders/triangle_spv.c)
   nayla_target_warnings(test_gpu_resources_memory)
   target_link_libraries(test_gpu_resources_memory PRIVATE engine_gpu Vulkan::Vulkan)
   add_test(NAME contract/gpu_resources_memory COMMAND test_gpu_resources_memory)
