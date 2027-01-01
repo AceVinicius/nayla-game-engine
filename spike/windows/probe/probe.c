@@ -361,8 +361,8 @@ static void report(const char *when, const Tally *t) {
 
 /* FRAMES attempts on the current swapchain, magenta; never reconfigures. */
 static void frames(const char *when) {
-    Tally acquire = {.call = "acquire"}, present = {.call = "present"}, done = {.call = "submitted work wait"},
-          fenced = {.call = "present fence wait"};
+    Tally acquire = {.call = "acquire"}, submitted = {.call = "submit"}, present = {.call = "present"},
+          done = {.call = "submitted work wait"}, fenced = {.call = "present fence wait"};
     const double begin = now_ms();
     for (int frame = 0; frame < FRAMES; frame++) {
         drain(); /* no sleep: frames go back to back, so a full queue would block */
@@ -400,7 +400,10 @@ static void frames(const char *when) {
                                      .pCommandBuffers = &commands,
                                      .signalSemaphoreCount = 1,
                                      .pSignalSemaphores = &rendered[index]};
-        CHECK_VK(vkQueueSubmit(queue, 1, &submit, frame_done));
+        start = now_ms();
+        const VkResult queued = vkQueueSubmit(queue, 1, &submit, frame_done);
+        tally(&submitted, queued, now_ms() - start);
+        CHECK_VK(queued);
         const VkSwapchainPresentFenceInfoEXT fence = {.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT,
                                                       .swapchainCount = 1,
                                                       .pFences = &present_done};
@@ -429,6 +432,7 @@ static void frames(const char *when) {
     }
     printf("[%s] %d attempts in %.1f ms\n", when, FRAMES, now_ms() - begin);
     report(when, &acquire);
+    report(when, &submitted);
     report(when, &present);
     report(when, &done);
     report(when, &fenced);

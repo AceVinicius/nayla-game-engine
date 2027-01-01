@@ -121,6 +121,10 @@ jobs:
         run: |
           cmake --version
           cmake -S . -B build -A x64 -DNAYLA_GPU_BACKEND=vulkan -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          echo "--- the Vulkan library alone (C23)"
+          lib=0
+          cmake --build build --config Debug --target engine_gpu_vulkan || lib=$?
+          echo "engine_gpu_vulkan alone, unmodified: exit $lib"
           status=0
           for config in Debug Release; do
             cmake --build build --config "$config" --parallel 2>&1 | tee "$RUNNER_TEMP/build-$config.log" || status=1
@@ -130,10 +134,12 @@ jobs:
           grep -E '^set\(CMAKE_C_COMPILER(_ID|_VERSION)? ' build/CMakeFiles/*/CMakeCCompiler.cmake | tr -d '\r'
           exit "$status"
 
+      # The C4310 warnings of the adapter test are answered by character
+      # literals in place of (char) casts.
       # The smallest change tried for the C2099 errors: in the ImageUse
       # initializers only, write the value of each 64-bit flag constant instead
       # of its name (a static const variable is not a constant expression in C).
-      - name: Build with the trial fix for command.c, warnings as errors
+      - name: Build with the trial fixes for command.c and C4310, warnings as errors
         id: fixed
         if: ${{ !cancelled() }}
         run: |
@@ -147,7 +153,9 @@ jobs:
           source.write_text(head + "static void image_barrier" + rest)
           print(f"command.c: {count} flag names replaced by their values")
           EOF
+          sed -i 's/(char)0x\([0-9A-F][0-9A-F]\)/'\''\\x\1'\''/g' tests/unit/test_gpu_vulkan_adapter.c
           git diff --stat
+          git diff tests/unit/test_gpu_vulkan_adapter.c | grep '^+ '
           status=0
           for config in Debug Release; do
             cmake --build build --config "$config" --parallel 2>&1 | tee "$RUNNER_TEMP/build-$config.log" || status=1
@@ -213,7 +221,7 @@ jobs:
           build-probe/Release/probe.exe integrity
           build/tests/gpu/Debug/test_gpu_instance.exe
 
-      - name: Tests with the command.c fix only (Debug, Release)
+      - name: Tests with the compile fixes only (Debug, Release)
         if: ${{ !cancelled() }}
         run: |
           status=0
