@@ -892,8 +892,11 @@ static int x11_window(Rig *rig) {
         }
     }
     XMapWindow(forced.display, forced.window);
-    XResizeWindow(forced.display, forced.window, rig->width, rig->height); /* for the next pass */
+    /* What follows expects the window and the swapchain at their first size: a
+     * mismatch may acquire as out of date. */
+    XResizeWindow(forced.display, forced.window, rig->width, rig->height);
     XSync(forced.display, False);
+    CHECK(configure(rig, rig->width, rig->height) == 0 && frames(rig, 5) == 0, "at the first size again");
     printf("x11 resize and hidden window: checked\n");
     return expect_errors(rig, 0);
 }
