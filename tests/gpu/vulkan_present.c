@@ -1213,6 +1213,9 @@ static int run(Rig *rig) {
 
     CHECK(close_objects(rig) == 0, "close");
     CHECK(expect_errors(rig, 0) == 0, "teardown");
+    /* Again: surface_loss presented after the passes. */
+    CHECK(presented.destroyed_early == 0, "%u uses of something a present still held",
+          (unsigned)presented.destroyed_early);
     for (Loss kind = DEVICE_LOST_BEFORE_PRESENT; kind <= DEVICE_LOST_IN_CONFIGURE; kind++) {
         CHECK(loss(rig, adapter, kind) == 0, "loss %d", (int)kind);
     }

@@ -580,7 +580,7 @@ static EngineResult present_image(GpuSwapchain *swapchain, GpuSwapchainStatus *s
     }
     /* These enqueue the present, so its fence will signal:
      * https://docs.vulkan.org/refpages/latest/refpages/source/vkQueuePresentKHR.html
-     * After anything else nothing is known, and it is not waited for. */
+     * After any other error the backend can get, it is not waited for. */
     if (fence) {
         fence->pending = driver == VK_SUCCESS || driver == VK_SUBOPTIMAL_KHR || driver == VK_ERROR_OUT_OF_DATE_KHR ||
                          driver == VK_ERROR_SURFACE_LOST_KHR;
