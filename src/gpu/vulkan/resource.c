@@ -300,6 +300,11 @@ void gpu_texture_destroy(GpuTexture *texture) {
         return;
     }
     GpuDevice *device = texture->device;
+    if (texture->swapchain_image) { /* GPU-084: borrowed, never the caller's to destroy */
+        ENGINE_LOG_ERROR(device->instance->logger, "Gpu", "a swapchain image cannot be destroyed");
+        gpu_vk_device_flush_messages(device);
+        return;
+    }
     /* The first transition may ride on a submission that does not use the
      * texture, which GPU-014 does not ask the caller to wait for. */
     if (texture->first_use != 0 && !gpu_vk_queue_finish(device, texture->first_use)) {

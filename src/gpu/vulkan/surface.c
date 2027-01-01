@@ -126,6 +126,10 @@ void gpu_surface_destroy(GpuSurface *surface) {
         return;
     }
     GpuInstance *instance = surface->instance;
+    if (surface->swapchain) { /* GPU-014 */
+        ENGINE_LOG_ERROR(instance->logger, "Gpu", "surface destroyed with a live swapchain; it is leaked");
+        return;
+    }
     GpuSurface **link = &instance->surfaces;
     while (*link && *link != surface) {
         link = &(*link)->next;
@@ -143,13 +147,12 @@ void gpu_surface_destroy(GpuSurface *surface) {
     engine_free(surface->allocator, surface);
 }
 
-/* GPU-011, GPU-016, GPU-072: a failed surface query. */
-static EngineResult query_failure(GpuDevice *device, GpuSurface *surface, const char *what, VkResult driver) {
+EngineResult gpu_vk_surface_failure(GpuDevice *device, GpuSurface *surface, const char *what, VkResult driver) {
     if (driver != VK_ERROR_SURFACE_LOST_KHR) {
         return gpu_vk_device_fail(device, what, driver);
     }
-    if (!surface->lost_logged) {
-        surface->lost_logged = true;
+    if (!surface->lost) {
+        surface->lost = true;
         ENGINE_LOG_ERROR(surface->instance->logger, "Gpu", "the surface is lost: %s", gpu_vk_result_name(driver));
     }
     return ENGINE_RESULT_NOT_SUPPORTED;
@@ -162,7 +165,7 @@ static EngineResult query_present(GpuDevice *device, GpuSurface *surface, bool *
     VkResult driver =
         vkGetPhysicalDeviceSurfaceSupportKHR(device->physical_device, device->queue.family, surface->vk, &supported);
     if (driver != VK_SUCCESS) {
-        return query_failure(device, surface, "vkGetPhysicalDeviceSurfaceSupportKHR", driver);
+        return gpu_vk_surface_failure(device, surface, "vkGetPhysicalDeviceSurfaceSupportKHR", driver);
     }
     if (!supported) {
         return ENGINE_RESULT_SUCCESS;
@@ -172,7 +175,7 @@ static EngineResult query_present(GpuDevice *device, GpuSurface *surface, bool *
     uint32_t count = MAX_FORMATS;
     driver = vkGetPhysicalDeviceSurfaceFormatsKHR(device->physical_device, surface->vk, &count, formats);
     if (driver != VK_SUCCESS && driver != VK_INCOMPLETE) {
-        return query_failure(device, surface, "vkGetPhysicalDeviceSurfaceFormatsKHR", driver);
+        return gpu_vk_surface_failure(device, surface, "vkGetPhysicalDeviceSurfaceFormatsKHR", driver);
     }
     bool format = false;
     for (uint32_t i = 0; i < count && i < MAX_FORMATS; i++) {
@@ -189,7 +192,7 @@ static EngineResult query_present(GpuDevice *device, GpuSurface *surface, bool *
         count = MAX_PRESENT_MODES;
         driver = vkGetPhysicalDeviceSurfacePresentModesKHR(device->physical_device, surface->vk, &count, modes);
         if (driver != VK_SUCCESS && driver != VK_INCOMPLETE) {
-            return query_failure(device, surface, "vkGetPhysicalDeviceSurfacePresentModesKHR", driver);
+            return gpu_vk_surface_failure(device, surface, "vkGetPhysicalDeviceSurfacePresentModesKHR", driver);
         }
         for (uint32_t i = 0; i < count && i < MAX_PRESENT_MODES; i++) {
             mode |= modes[i] == VK_PRESENT_MODE_MAILBOX_KHR;

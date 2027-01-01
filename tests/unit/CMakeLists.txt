@@ -34,7 +34,7 @@ add_test(NAME unit/gpu_args COMMAND test_gpu_args)
 # the loader to link, and no driver.
 if(TARGET engine_gpu_vulkan)
   find_package(Vulkan REQUIRED)
-  foreach(_name IN ITEMS adapter select)
+  foreach(_name IN ITEMS adapter select swapchain)
     add_executable(test_gpu_vulkan_${_name} test_gpu_vulkan_${_name}.c)
     nayla_target_warnings(test_gpu_vulkan_${_name})
     target_link_libraries(test_gpu_vulkan_${_name} PRIVATE engine_gpu_vulkan Vulkan::Vulkan)
