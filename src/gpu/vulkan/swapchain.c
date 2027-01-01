@@ -373,6 +373,16 @@ static EngineResult acquire_image(GpuSwapchain *swapchain, GpuTexture **out, Gpu
         return ENGINE_RESULT_SUCCESS;
     }
     const uint64_t deadline = now_ns() + ACQUIRE_BOUND_NS;
+#ifdef NAYLA_GPU_VK_LINUX_SURFACES
+    GpuVkWaylandPacing *pacing = &swapchain->surface->pacing;
+    if (is_wayland(swapchain) && !gpu_vk_wayland_pacing_wait(pacing, ACQUIRE_BOUND_NS)) {
+        if (is_lost(swapchain)) {
+            return ENGINE_RESULT_NOT_SUPPORTED;
+        }
+        *status = GPU_SWAPCHAIN_STATUS_SKIPPED;
+        return ENGINE_RESULT_SUCCESS;
+    }
+#endif
     const uint32_t slot = swapchain->slot;
     VkResult driver = VK_SUCCESS;
     if (swapchain->waited[slot] != 0) {
