@@ -375,7 +375,7 @@ static EngineResult acquire_image(GpuSwapchain *swapchain, GpuTexture **out, Gpu
     const uint64_t deadline = now_ns() + ACQUIRE_BOUND_NS;
 #ifdef NAYLA_GPU_VK_LINUX_SURFACES
     GpuVkWaylandPacing *pacing = &swapchain->surface->pacing;
-    if (is_wayland(swapchain) && !gpu_vk_wayland_pacing_wait(pacing, ACQUIRE_BOUND_NS)) {
+    if (is_wayland(swapchain) && !gpu_vk_wayland_pacing_wait(pacing, UINT64_MAX)) {
         if (is_lost(swapchain)) {
             return ENGINE_RESULT_NOT_SUPPORTED;
         }
