@@ -144,6 +144,9 @@ jobs:
             echo "the present check passed for the wrong window system"
             exit 1
           fi
+          # The application itself presents its frames on each system (#114).
+          tools/ci/window-conformance.sh build WAYLAND '^integration/app_triangle$' 'surface created: '
+          NAYLA_LINUX_WINDOW_SYSTEM=x11 tools/ci/window-conformance.sh build X11 '^integration/app_triangle$' 'surface created: '
 
   ubuntu-release:
     needs: changes
@@ -205,6 +208,7 @@ jobs:
           ctest --test-dir build -R '^contract/gpu_instance$' -V --no-tests=error
           tools/ci/window-conformance.sh build X11 '^contract/gpu_surface$'
           tools/ci/window-conformance.sh build X11 '^contract/gpu_present$'
+          tools/ci/window-conformance.sh build X11 '^integration/app_triangle$' 'surface created: '
           # Back-to-back connections to one display must keep working (#82).
           ctest --test-dir build -R contract/platform_window --repeat until-fail:50 --output-on-failure
 

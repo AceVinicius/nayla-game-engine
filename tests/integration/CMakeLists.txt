@@ -23,3 +23,41 @@ nayla_target_warnings(test_log_compile_gate_level0)
 target_link_libraries(test_log_compile_gate_level0 PRIVATE engine_core)
 target_compile_definitions(test_log_compile_gate_level0 PRIVATE ENGINE_LOG_COMPILE_MIN_LEVEL=0)
 add_test(NAME integration/log_compile_gate_level0 COMMAND test_log_compile_gate_level0)
+
+# TASK-114: the application itself, for a bounded run. It presents only where the
+# GPU backend has a surface type (Vulkan on Linux); elsewhere it keeps its window.
+if(NAYLA_GPU_BACKEND STREQUAL "vulkan" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  set(_report "Presented 60 frames; 0 frames ran without a GPU")
+else()
+  set(_report "Presented 0 frames; 60 frames ran without a GPU")
+endif()
+# 60 is above any swapchain's image count, so presents that hand nothing back to
+# the window system run out of images and end in the TIMEOUT.
+function(nayla_add_app_test name limit expect pattern)
+  add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" "-DTEST_BINARY=$<TARGET_FILE:nayla_game_engine>"
+    "-DEXPECT=${expect}" "-DPATTERN=${pattern}" ${ARGN}
+    -P "${PROJECT_SOURCE_DIR}/tests/gpu/expect_run.cmake")
+  # The loader variable: see tests/gpu/CMakeLists.txt.
+  set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
+    ENVIRONMENT "NAYLA_FRAME_LIMIT=${limit};VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1")
+endfunction()
+
+# An ERROR record, a validation error included, fails a run that exits 0.
+nayla_add_app_test(integration/app_triangle 60 0 "${_report}" -DDECLARABLE=ON "-DREJECT=.ERROR. |.FATAL. ")
+set_tests_properties(integration/app_triangle PROPERTIES RESOURCE_LOCK window_session)
+
+# An invalid limit ends the program before it opens anything, so these need no
+# display.
+function(nayla_add_limit_test case limit)
+  nayla_add_app_test(integration/app_frame_limit_${case} "${limit}" 1 "NAYLA_FRAME_LIMIT must be")
+endfunction()
+nayla_add_limit_test(negative -1)
+nayla_add_limit_test(text 60x)
+nayla_add_limit_test(zero 0)
+nayla_add_limit_test(too_large 1000001)
+nayla_add_limit_test(overflow 99999999999999999999)
+# Windows: `_putenv` with an empty value removes the variable:
+# https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/putenv-wputenv
+if(NOT CMAKE_HOST_WIN32)
+  nayla_add_limit_test(empty "")
+endif()
