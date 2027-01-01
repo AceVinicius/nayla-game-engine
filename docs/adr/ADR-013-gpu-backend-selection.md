@@ -126,7 +126,7 @@ Letting the renderer link `engine_gpu`, or a GPU backend link `engine_platform`,
 - On a machine with the loader but no usable driver, the GPU tests fail until the person running them declares `NAYLA_TEST_NO_GPU=1` or builds with `NAYLA_GPU_BACKEND=none`. A declared run that skips proves nothing about the GPU backend.
 - A `none` build runs, opens its window and gets `NOT_SUPPORTED` from the GPU. The application decides what to do then.
 - Changing the backend means reconfiguring. Core and renderer code do not change.
-- A Vulkan build for Windows or macOS runs only on a machine that already has a loader and a driver. It is not a build for players. `specs.md` §47 still names Metal for macOS.
+- A Vulkan build for Windows or macOS starts only where a loader is already installed, and renders only where a usable driver is too. Without a driver it starts and gets `NOT_SUPPORTED` or no adapter (Decisions 1 and 5). It is not a build for players. `specs.md` §47 still names Metal for macOS.
 - The Windows GPU tests run on a CPU driver and the macOS ones on a virtual GPU. They prove the contract, not the behaviour of real hardware.
 
 ## When to reopen
