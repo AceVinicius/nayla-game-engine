@@ -605,13 +605,18 @@ has_dependencies() {
 
 # propose <title> - (body on stdin): the only way an audit creates an issue.
 # propose --room: how many more may be proposed; exit 3 if none.
-# tools/audit sets AUDIT_ROLE, and for a dry run AUDIT_DRY_RUN: the file that
-# gets the proposals instead of GitHub.
+# tools/audit writes `audit-run` in the private git dir of its worktree: the
+# role, then for a dry run the file that gets the proposals instead of GitHub.
+# Never the environment: the session can reassign it, and cannot write there.
 cmd_propose() {
     local usage='usage: factory propose (<title> - | --room), the body on stdin'
-    local title="" body="" issues open room url
-    local role="${AUDIT_ROLE:-}" dry="${AUDIT_DRY_RUN:-}"
-    [[ "$role" =~ ^[a-z]+$ ]] || die "propose: AUDIT_ROLE is not set (tools/audit sets it)"
+    local title="" body="" issues open room url role="" dry="" here run name
+    here="$(dirname "${BASH_SOURCE[0]}")"
+    run="$(env -u GIT_DIR -u GIT_COMMON_DIR git -C "$here" rev-parse --absolute-git-dir)/audit-run" \
+        || die "propose: not a git checkout"
+    [ ! -f "$run" ] || { IFS= read -r role && IFS= read -r dry; } <"$run" || die "propose: cannot read $run"
+    [[ "$role" =~ ^[a-z]+$ ]] && [ -f "$here/../.claude/skills/audit-$role/SKILL.md" ] \
+        || die "propose: not an audit's worktree, or an unknown role (tools/audit)"
     if [ "${1:-}" = --room ]; then
         [ $# -eq 1 ] || die "$usage"
     else
@@ -623,6 +628,11 @@ cmd_propose() {
         has_criteria <<<"$body" && [ -z "$(warn_unproven <<<"$body")" ] \
             || die "propose: the body needs '## Acceptance' checkboxes, each with 'Proof:'"
         has_dependencies <<<"$body" || die "propose: the body needs '## Dependencies' with 'None' or '- #N' lines"
+        # The issue is public. This catches a copied value, not a disguised one.
+        for name in GH_TOKEN GITHUB_TOKEN CLAUDE_CODE_OAUTH_TOKEN; do
+            [ -z "${!name:-}" ] || [[ "$title"$'\n'"$body" != *"${!name}"* ]] \
+                || die "propose: the text holds the value of $name, nothing created"
+        done
     fi
     # One propose at a time from list to create, or both pass the checks. Never
     # released: the claim of a dead process can be taken.
@@ -669,7 +679,7 @@ cmd_propose() {
     body+=$'\n\n'"<!-- audit-role: $role -->"
     if [ -n "$dry" ]; then
         # The body is indented: only a title line starts with "would create: ".
-        printf 'would create: %s\n%s\n\n' "$title" "$(sed 's/^/    /' <<<"$body")" >>"$dry" \
+        printf 'would create: %s\n%s\n\n' "$title" "$(printf '%s\n' "$body" | sed 's/^/    /')" >>"$dry" \
             || die "propose: cannot write $dry"
         echo "propose: dry run, nothing created: $title"
         return 0

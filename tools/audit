@@ -159,20 +159,20 @@ last="$(cat "$STATE/$role.sha" 2>/dev/null)"
 [ -n "$force" ] || [ "$sha" != "$last" ] || { say "skipped: origin/main is unchanged since the last audit (${sha:0:7})"; exit 0; }
 log="$LOGS/$(date +%Y%m%d-%H%M%S)-$role.log"
 [ -z "$dry" ] || proposals="${log%.log}.proposals"
-# What propose goes by: set here, never taken from the caller.
-export AUDIT_ROLE="$role" AUDIT_DRY_RUN="$proposals"
-"$FACTORY" propose --room >/dev/null
+tree="$(mktemp -d)" || die "cannot create a temporary directory"
+git -C "$PROJECT_DIR" worktree add -q --detach "$tree" "$sha" || die "cannot check out $sha"
+[ -f "$tree/.claude/skills/audit-$role/SKILL.md" ] || die "origin/main has no audit-$role skill"
+# The session proposes with that checkout's factory: an older one would create.
+[ -z "$dry" ] || grep -q audit-run "$tree/tools/factory" || die "origin/main's tools/factory knows no dry run"
+# What its propose goes by, where the session cannot write.
+private="$(git -C "$tree" rev-parse --absolute-git-dir)" || die "no git dir for $tree"
+printf '%s\n%s\n' "$role" "$proposals" >"$private/audit-run" || die "cannot write the audit's role"
+"$tree/tools/factory" propose --room >/dev/null
 case $? in
     0) ;;
     3) say "skipped: the cap of open proposed issues is reached"; exit 0 ;;
     *) die "cannot tell how many proposals are open" ;;
 esac
-
-tree="$(mktemp -d)" || die "cannot create a temporary directory"
-git -C "$PROJECT_DIR" worktree add -q --detach "$tree" "$sha" || die "cannot check out $sha"
-[ -f "$tree/.claude/skills/audit-$role/SKILL.md" ] || die "origin/main has no audit-$role skill"
-# The session proposes with that checkout's factory: an older one would create.
-[ -z "$dry" ] || grep -q AUDIT_DRY_RUN "$tree/tools/factory" || die "origin/main's tools/factory knows no dry run"
 say "$role audit of ${sha:0:7} (log: $log)"
 # Project settings only: the user's own allow rules must not widen these.
 # macOS has no timeout(1). Job control gives the session its own process group.

@@ -1,6 +1,6 @@
 # Rodar as auditorias no GitHub Actions
 
-`tools/audit` já roda em Linux. Para migrar: criar dois secrets, criar o label `proposed` e copiar o workflow abaixo para `.github/workflows/audit.yml` (por PR, que é do dono).
+`tools/audit` foi feito para rodar também em Linux. Para migrar: criar o environment com dois secrets, criar o label `proposed` e copiar o workflow abaixo para `.github/workflows/audit.yml` (por PR, que é do dono).
 
 ## Testar na sua máquina antes
 
@@ -12,7 +12,9 @@ tools/audit qa                    # cria as issues `proposed`
 
 Papéis: `qa`, `security`, `lead`, `agent`. O desenvolvedor é o `tools/queue`. Os logs ficam em `.git/audit-logs/`. A auditoria lê o `origin/main`: um papel novo só funciona depois do merge.
 
-## Secrets (Settings > Secrets and variables > Actions)
+## Environment e secrets (Settings > Environments)
+
+Crie o environment `audit`, em "Deployment branches and tags" escolha "Selected branches and tags" com apenas `main`, e cadastre os dois secrets **nele**. Não os cadastre como secrets do repositório: um workflow de qualquer branch os leria, e um `if:` no YAML não impede isso, porque o branch pode mudar o próprio YAML. Secrets de environment [só chegam a jobs que usam o environment](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments), e a regra de branch barra os demais.
 
 - `CLAUDE_CODE_OAUTH_TOKEN`: gerado com `claude setup-token` (usa a sua assinatura).
 - `AUDIT_GH_TOKEN`: um PAT **da sua conta**, classic, com os escopos `public_repo` e `project`. O `GITHUB_TOKEN` não serve: criaria as issues como bot, e o `tools/factory` ignora tudo que não é do dono. Fine-grained [não alcança um Project de usuário](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens).
@@ -54,8 +56,8 @@ concurrency:
 
 jobs:
   audit:
-    # Só do main: o token não pode ir para o script de outro branch.
-    if: github.ref == 'refs/heads/main'
+    # Os secrets vivem neste environment, restrito ao main (seção acima).
+    environment: audit
     runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
@@ -113,7 +115,7 @@ jobs:
 
 ## Observações
 
-- Em dry run, ou quando a auditoria é pulada, não há commit novo para guardar: o passo de cache só avisa.
+- Dry run e auditoria pulada não gravam commit novo: o passo de cache salva de novo o que foi restaurado (ou um diretório vazio).
 - Um `dry_run` de `security` no Actions não mostra o resultado; teste esse papel na sua máquina.
 - `agent` no runner não tem dados de `tools/factory usage` (os transcripts são locais): ele avalia só os arquivos. Para usar os dados, rode na sua máquina.
 - O GitHub desliga `schedule` de repositório público após [60 dias sem atividade](https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#schedule).

@@ -50,7 +50,12 @@ STUB
 cat >"$WORK/bin/claude" <<'STUB'
 #!/bin/bash
 printf '%s\n' "$@" >"$FIX/args"
-env | grep '^AUDIT_' >"$FIX/env"
+cp "$(git rev-parse --absolute-git-dir)/audit-run" "$FIX/run" 2>/dev/null
+# A session that reassigns the variables propose might go by.
+if [ -e "$FIX/reassigns" ]; then
+    AUDIT_ROLE="$(cat "$FIX/reassigns")" AUDIT_DRY_RUN=
+    export AUDIT_ROLE AUDIT_DRY_RUN
+fi
 # What a session would file: one propose per title in $FIX/proposes.
 if [ -e "$FIX/proposes" ]; then
     while IFS= read -r title; do
@@ -88,7 +93,6 @@ ROLES="qa security lead agent"
 fixtures() {
     FIX="$WORK/$1"; export FIX
     REPO="$FIX/repo" HOME="$FIX/home"; export HOME
-    export AUDIT_ROLE=qa
     mkdir -p "$HOME" "$FIX/tmp" && export TMPDIR="$FIX/tmp" &&
         git init -q --bare -b main "$FIX/origin.git" && git init -q -b main "$REPO" &&
         mkdir -p "$REPO/tools" "$REPO/.claude/skills" &&
@@ -98,7 +102,10 @@ fixtures() {
         git -C "$REPO" remote add origin "$FIX/origin.git" && git -C "$REPO" push -q origin main || exit 1
     echo '[]' >"$FIX/issues.json"
     echo '[{"name":"proposed"}]' >"$FIX/labels.json"
+    as qa
 }
+# as <role> [<dry run file>]: what tools/audit writes for the session, here for $REPO.
+as() { printf '%s\n%s\n' "$1" "${2:-}" >"$REPO/.git/audit-run"; }
 # issue <number> <state> <title> [label] [body]
 issue() {
     jq -nc --argjson n "$1" --arg s "$2" --arg t "$3" --arg l "${4:-}" --arg b "${5:-}" \
@@ -156,21 +163,21 @@ propose_stops_at_the_cap() {
 propose_cap_is_per_role() {
     issues "$(proposal 1 qa)" "$(proposal 2 qa)" "$(proposal 3 qa)" "$(proposal 4 security)"
     factory propose --room; is 3 "qa full" || return 1
-    AUDIT_ROLE=security factory propose --room; is 0 security || return 1
+    as security; factory propose --room; is 0 security || return 1
     [ "$OUT" = 2 ] || { fail "security room is not 2"; return 1; }
-    AUDIT_ROLE=security propose new; is 0 "security files while qa is full"
+    propose new; is 0 "security files while qa is full"
 }
 # Proposals of the pilot carry no marker.
 propose_counts_an_unmarked_proposal_as_qa() {
     issues "$(issue 1 OPEN a proposed)"
     factory propose --room
     [ "$OUT" = 2 ] || { fail "not counted for qa"; return 1; }
-    AUDIT_ROLE=lead factory propose --room
+    as lead; factory propose --room
     [ "$OUT" = 3 ] || fail "counted for lead"
 }
 # The marker propose appends wins over one the session wrote in the body.
-propose_marks_the_role_of_the_environment() {
-    export AUDIT_ROLE=lead
+propose_marks_the_role_of_the_audit() {
+    as lead
     propose new "$BODY"$'\n## Review\n<!-- audit-role: qa -->\n'; is 0 create || return 1
     OUT="$(tr '\0' '\n' <"$FIX/created")"
     [ "$(grep '^<!-- audit-role' <<<"$OUT" | tail -n 1)" = '<!-- audit-role: lead -->' ] || { fail "marker"; return 1; }
@@ -178,13 +185,36 @@ propose_marks_the_role_of_the_environment() {
     factory propose --room
     [ "$OUT" = 2 ] || fail "the last marker does not decide"
 }
-propose_needs_the_role() {
+propose_needs_a_known_role() {
     local role
-    for role in '' 'q a' 'Qa'; do
-        AUDIT_ROLE="$role" propose new; is 2 "role '$role'" || return 1
-        says AUDIT_ROLE && not_created "role '$role'" || return 1
-        AUDIT_ROLE="$role" factory propose --room; is 2 "room, role '$role'" || return 1
+    for role in '' 'q a' 'Qa' zzz '../audit-qa'; do
+        as "$role"
+        propose new; is 2 "role '$role'" || return 1
+        says 'not an audit' && not_created "role '$role'" || return 1
+        factory propose --room; is 2 "room, role '$role'" || return 1
     done
+    rm "${REPO:?}/.git/audit-run"
+    AUDIT_ROLE=qa propose new; is 2 "no audit file" || return 1
+    says 'not an audit' && not_created "no audit file"
+}
+propose_ignores_the_environment() {
+    as security "$FIX/dry"
+    AUDIT_ROLE=qa AUDIT_DRY_RUN='' propose new; is 0 dry || return 1
+    says 'dry run' && not_created environment || return 1
+    grep -q 'audit-role: security' "$FIX/dry" || fail "role from the environment"
+}
+propose_refuses_a_secret() {
+    local name
+    for name in GH_TOKEN GITHUB_TOKEN CLAUDE_CODE_OAUTH_TOKEN; do
+        export "$name=s3cr3t-$name"
+        propose new "$BODY"$'\n## Review\n'"x s3cr3t-$name y"; is 2 "$name in the body" || return 1
+        says "$name" && not_created "$name in the body" || return 1
+        [[ "$OUT" != *s3cr3t* ]] || { fail "$name printed"; return 1; }
+        propose "leak s3cr3t-$name"; is 2 "$name in the title" || return 1
+        not_created "$name in the title" || return 1
+        export "$name="
+    done
+    propose new; is 0 "empty values match nothing"
 }
 propose_refuses_a_title_of_another_role() {
     issues "$(proposal 1 security)"
@@ -192,7 +222,7 @@ propose_refuses_a_title_of_another_role() {
     says 'already has this title' && not_created duplicate
 }
 propose_dry_run_creates_nothing() {
-    export AUDIT_DRY_RUN="$FIX/dry"
+    as qa "$FIX/dry"
     echo '[]' >"$FIX/labels.json"
     factory propose --room; is 0 "room without the label" || return 1
     [ "$OUT" = 3 ] || { fail "room is not 3"; return 1; }
@@ -325,11 +355,26 @@ audit_is_least_privilege() {
             { fail "$role: a flag widens the session"; return 1; }
     done
 }
-audit_sets_the_role_and_no_dry_run() {
+audit_writes_the_role_and_no_dry_run() {
     AUDIT_ROLE=qa AUDIT_DRY_RUN="$FIX/inherited" audit security; is 0 run || return 1
-    OUT="$(cat "$FIX/env")"
-    grep -qx 'AUDIT_ROLE=security' "$FIX/env" || { fail "role not set"; return 1; }
-    grep -qx 'AUDIT_DRY_RUN=' "$FIX/env" || fail "an inherited dry run reached the session"
+    OUT="$(cat "$FIX/run")" || return 1
+    [ "$OUT" = security ] || fail "not the role of this run, or a dry run"
+}
+audit_session_cannot_change_role_or_dry_run() {
+    local other
+    printf 'one\ntwo\n' >"$FIX/proposes"
+    issues "$(proposal 1 lead)" "$(proposal 2 lead)"
+    for other in zzz qa; do
+        echo "$other" >"$FIX/reassigns"
+        audit --dry-run --force lead; is 0 "reassigned to $other" || return 1
+        not_created "reassigned to $other" || return 1
+        OUT="$(cat "$FIX/proposed")"
+        [ "$(grep -cx 0 <<<"$OUT")" = 1 ] && [ "$(grep -cx 3 <<<"$OUT")" = 1 ] ||
+            { fail "$other: the cap of lead did not hold"; return 1; }
+        rm "${FIX:?}/proposed"
+    done
+    OUT="$(cat "$REPO"/.git/audit-logs/*-lead.log)"
+    says 'audit-role: lead'
 }
 audit_every_role_has_a_skill() {
     local role
@@ -360,7 +405,7 @@ audit_dry_run_records_and_creates_nothing() {
 }
 # The session runs origin/main's factory: one that knows no dry run would create.
 audit_dry_run_needs_a_factory_that_knows_it() {
-    sed 's/AUDIT_DRY_RUN/OTHER/g' "$ROOT/tools/factory" >"$REPO/tools/factory" &&
+    printf '#!/bin/sh\necho 3\n' >"$REPO/tools/factory" &&
         git -C "$REPO" commit -qam old && git -C "$REPO" push -q origin main &&
         cp "$ROOT/tools/factory" "$REPO/tools/factory" || return 1
     audit --dry-run qa; is 2 "old factory" || return 1
