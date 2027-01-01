@@ -56,7 +56,7 @@ nayla_add_limit_test(text 60x)
 nayla_add_limit_test(zero 0)
 nayla_add_limit_test(too_large 1000001)
 nayla_add_limit_test(overflow 99999999999999999999)
-# Windows cannot put an empty variable in an environment:
+# Windows: `_putenv` with an empty value removes the variable:
 # https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/putenv-wputenv
 if(NOT CMAKE_HOST_WIN32)
   nayla_add_limit_test(empty "")

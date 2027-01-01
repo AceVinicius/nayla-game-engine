@@ -83,12 +83,16 @@ typedef struct {
     bool reconfigure;
 } Gpu;
 
-static void gpu_close(Gpu *gpu) {
-    /* GPU-014: what a submission uses is destroyed after it. A failed wait
-     * means a lost device, where nothing runs. */
+/* False, with nothing destroyed, when the last submission may still be running
+ * (GPU-014). A lost device (NOT_SUPPORTED, GPU-061) runs nothing. */
+static bool gpu_close(Gpu *gpu) {
     if (gpu->submitted != 0) {
         bool reached = false;
-        (void)!gpu_queue_wait(gpu_device_get_queue(gpu->device), gpu->submitted, UINT64_MAX, &reached);
+        const EngineResult waited =
+            gpu_queue_wait(gpu_device_get_queue(gpu->device), gpu->submitted, UINT64_MAX, &reached);
+        if (waited != ENGINE_RESULT_NOT_SUPPORTED && (waited != ENGINE_RESULT_SUCCESS || !reached)) {
+            return false;
+        }
     }
     gpu_swapchain_destroy(gpu->swapchain);
     gpu_command_buffer_destroy(gpu->cmd);
@@ -98,6 +102,7 @@ static void gpu_close(Gpu *gpu) {
     gpu_surface_destroy(gpu->surface);
     gpu_instance_destroy(gpu->instance);
     *gpu = (Gpu){0};
+    return true;
 }
 
 /* The first adapter whose device takes the shaders and presents to the surface
@@ -126,7 +131,15 @@ static EngineResult gpu_pick_device(Gpu *gpu) {
 /* On failure the caller releases what was made with gpu_close. */
 static EngineResult gpu_open(Gpu *gpu, const PlatformWindow *window, const EngineLogger *logger) {
     const EngineAllocator *allocator = engine_default_allocator();
-    TRY(gpu_instance_create(&gpu->instance, allocator, logger, INSTANCE_FLAGS));
+    const EngineResult created = gpu_instance_create(&gpu->instance, allocator, logger, INSTANCE_FLAGS);
+    /* The two forms of "no adapter was obtained" (ADR-013 Decision 5), which
+     * integration/app_triangle may skip on, and nothing else. */
+    if (created == ENGINE_RESULT_NOT_SUPPORTED ||
+        (created == ENGINE_RESULT_SUCCESS && gpu_instance_get_adapter_count(gpu->instance) == 0)) {
+        ENGINE_LOG_WARN(logger, "App", "No GPU adapter was obtained");
+        return ENGINE_RESULT_NOT_SUPPORTED;
+    }
+    TRY(created);
     TRY(gpu_surface_create(&gpu->surface, gpu->instance, allocator, window));
     TRY(gpu_pick_device(gpu));
 
@@ -189,8 +202,9 @@ static EngineResult gpu_record(Gpu *gpu, GpuTexture *image) {
     return gpu_cmd_end(gpu->cmd);
 }
 
-/* One frame of GPU-089 at a framebuffer size that is not 0x0. *presented stays
- * false when there was no image (RECONFIGURE or SKIPPED). */
+/* One frame of GPU-089 at a framebuffer size that is not 0x0. *presented is true
+ * only when present reports READY: RECONFIGURE may have shown nothing (GPU-083),
+ * and SKIPPED or a RECONFIGURE from acquire gave no image. */
 static EngineResult gpu_frame(Gpu *gpu, uint32_t width, uint32_t height, bool *presented) {
     *presented = false;
     if (gpu->reconfigure || width != gpu->width || height != gpu->height) {
@@ -224,7 +238,7 @@ static EngineResult gpu_frame(Gpu *gpu, uint32_t width, uint32_t height, bool *p
     TRY(gpu_queue_submit(queue, gpu->cmd, &gpu->submitted));
     TRY(gpu_swapchain_present(gpu->swapchain, &status));
     gpu->reconfigure = status == GPU_SWAPCHAIN_STATUS_RECONFIGURE;
-    *presented = true;
+    *presented = status == GPU_SWAPCHAIN_STATUS_READY;
     return ENGINE_RESULT_SUCCESS;
 }
 
@@ -306,7 +320,7 @@ int main(void) {
     Gpu gpu = {0};
     err = gpu_open(&gpu, window, &logger);
     if (err != ENGINE_RESULT_SUCCESS) {
-        gpu_close(&gpu);
+        gpu_close(&gpu); /* nothing was submitted, so this cannot fail */
         if (err != ENGINE_RESULT_NOT_SUPPORTED) {
             ENGINE_LOG_ERROR(&logger, "App", "Failed to initialize the GPU (%s)", engine_result_name(err));
             goto release_window;
@@ -350,10 +364,14 @@ int main(void) {
         bool shown = false;
         if (gpu.swapchain && !minimized) {
             err = gpu_frame(&gpu, fb_width, fb_height, &shown);
-            if (err == ENGINE_RESULT_NOT_SUPPORTED) { /* the surface or device was lost */
+            /* The surface or device was lost, or the framebuffer is larger
+             * than max_texture_dimension_2d (GPU-081). */
+            if (err == ENGINE_RESULT_NOT_SUPPORTED) {
                 ENGINE_LOG_WARN(&logger, "App", "The GPU stopped presenting (%s); running without a GPU",
                                 engine_result_name(err));
-                gpu_close(&gpu);
+                if (!gpu_close(&gpu)) {
+                    break; /* reported below */
+                }
             } else if (err != ENGINE_RESULT_SUCCESS) {
                 ENGINE_LOG_ERROR(&logger, "App", "Failed to draw a frame (%s)", engine_result_name(err));
                 break;
@@ -374,7 +392,13 @@ int main(void) {
     ENGINE_LOG_INFO(&logger, "App", "Presented %llu frames; %llu frames ran without a GPU",
                     (unsigned long long)presented, (unsigned long long)without_gpu);
 
-    gpu_close(&gpu);
+    if (!gpu_close(&gpu)) {
+        /* What is in use stays, and so do the window and platform under its
+         * surface (PLATFORM-073): the process exit reclaims them. */
+        ENGINE_LOG_ERROR(&logger, "App", "Cannot wait for the GPU; leaving its objects and the window");
+        ok = false;
+        goto release_engine;
+    }
 release_window:
     platform_window_destroy(window);
 release_platform:
