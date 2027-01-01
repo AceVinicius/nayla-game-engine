@@ -1,0 +1,30 @@
+# THROWAWAY (#166): never merged. A separate file, so that ci.yml and its
+# `ci-ok` gate stay as they are.
+name: spike-166
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  spike-macos-vulkan:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install the approved Homebrew packages
+        run: brew install vulkan-headers vulkan-loader vulkan-validationlayers mesa
+
+      - name: Install CMake and Ninja
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install "cmake==4.5.1" "ninja==1.13.2"
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+
+      - name: Run the spike
+        env:
+          CMAKE_GENERATOR: Ninja
+        run: tools/spike/run.sh
