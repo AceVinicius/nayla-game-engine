@@ -7,7 +7,8 @@ set -euo pipefail
 url="$1" file="$2" expected="$3"
 start=$SECONDS
 curl -fsSL --retry 3 -o "$file" "$url"
-actual="$(sha256sum "$file" | cut -d' ' -f1)"
+# From stdin: given a path with backslashes, sha256sum puts a "\" before the hash.
+actual="$(sha256sum <"$file" | cut -d' ' -f1)"
 echo "fetch: $url"
 echo "fetch: $(wc -c <"$file") bytes in $((SECONDS - start)) s"
 echo "fetch: sha256 expected $expected"

@@ -37,6 +37,14 @@ jobs:
           "https://sdk.lunarg.com/sdk/download/$SDK_VERSION/windows/VulkanRT-X64-$SDK_VERSION-Components.zip"
           "$RUNNER_TEMP/runtime.zip" "d${RUNTIME_SHA256:1}"
 
+      # A run that rejects every digest would pass the step above.
+      - name: The same download with the pinned digest (accepted)
+        if: ${{ !cancelled() }}
+        run: >
+          spike/windows/fetch.sh
+          "https://sdk.lunarg.com/sdk/download/$SDK_VERSION/windows/VulkanRT-X64-$SDK_VERSION-Components.zip"
+          "$RUNNER_TEMP/runtime.zip" "$RUNTIME_SHA256"
+
       - name: Must not run
         run: echo "REACHED the step after a wrong digest"
 
@@ -55,11 +63,12 @@ jobs:
         run: |
           "image: $env:ImageOS $env:ImageVersion"
           [Environment]::OSVersion.VersionString
-          whoami /groups | Select-String 'Mandatory'
-          $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrator')
+          whoami /groups /fo csv | Select-String 'Mandatory Label'
+          $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
           "administrator: $admin"
           Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' | Format-List EnableLUA
           "System32 vulkan-1.dll: $(Test-Path C:\Windows\System32\vulkan-1.dll)"
+          (Get-Item C:\Windows\System32\vulkan-1.dll -ErrorAction Ignore).VersionInfo | Format-List FileVersion, CompanyName
           "HKLM Khronos key: $(Test-Path HKLM:\SOFTWARE\Khronos\Vulkan)"
           Get-ChildItem env: | Where-Object Name -Match '^VK|VULKAN' | Format-Table -HideTableHeaders
 
@@ -99,10 +108,11 @@ jobs:
           start=$SECONDS
           7z x -bso0 -bsp0 -o"$(cygpath -w "$RUNNER_TEMP/mesa")" "$(cygpath -w "$dl/mesa.7z")" x64
           echo "mesa x64 extraction: $((SECONDS - start)) s"
-          ls -l "$RUNNER_TEMP/mesa/x64" | grep -iE 'lvp|vulkan'
+          du -h "$RUNNER_TEMP"/mesa/x64/*lvp* "$RUNNER_TEMP"/mesa/x64/*vulkan*
           cat "$RUNNER_TEMP/mesa/x64/lvp_icd.x86_64.json"
           rt="$RUNNER_TEMP/runtime/VulkanRT-X64-$SDK_VERSION-Components/x64"
           echo "VULKAN_SDK=$(cygpath -m "$sdk")" >> "$GITHUB_ENV"
+          echo "PINNED_LOADER=$(cygpath -m "$rt/vulkan-1.dll")" >> "$GITHUB_ENV"
           cygpath -w "$rt" >> "$GITHUB_PATH"
 
       - name: Configure and build, unmodified sources, warnings as errors
@@ -133,6 +143,8 @@ jobs:
         run: |
           cmake -S spike/windows/probe -B build-probe -A x64
           cmake --build build-probe --config Release
+          # Beside the probe, so that it uses the pinned loader and not System32's.
+          cp "$PINNED_LOADER" build-probe/Release/
           where vulkan-1.dll
           vulkaninfo --summary || echo "vulkaninfo without a driver: exit $?"
 
@@ -310,4 +322,8 @@ jobs:
           cmake -S . -B build-min -A x64 -DNAYLA_GPU_BACKEND=vulkan -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
           grep -E '^Vulkan_(LIBRARY|INCLUDE_DIR)' build-min/CMakeCache.txt
           cmake --build build-min --config Debug --parallel > "$RUNNER_TEMP/min.log" || { cat "$RUNNER_TEMP/min.log"; exit 1; }
+          # Beside the binaries, which is searched before System32.
+          cp "$PINNED_LOADER" build-min/tests/gpu/Debug/
+          cp build-probe/Release/probe.exe build-min/tests/gpu/Debug/
+          build-min/tests/gpu/Debug/probe.exe integrity
           ctest --test-dir build-min -C Debug -R '^contract/gpu_' --output-on-failure

@@ -95,6 +95,12 @@ static void print_integrity(void) {
     ProcessIdToSessionId(GetCurrentProcessId(), &session);
     printf("process: integrity level 0x%04lx (0x2000 medium, 0x3000 high), TokenElevation %lu, session %lu\n", level,
            elevated, session);
+    char path[MAX_PATH] = "(not loaded)";
+    GetModuleFileNameA(GetModuleHandleA("vulkan-1.dll"), path, sizeof path);
+    uint32_t version = 0;
+    CHECK_VK(vkEnumerateInstanceVersion(&version));
+    printf("loader: %s, instance version %u.%u.%u\n", path, VK_API_VERSION_MAJOR(version),
+           VK_API_VERSION_MINOR(version), VK_API_VERSION_PATCH(version));
 }
 
 static LRESULT CALLBACK window_proc(HWND h, UINT message, WPARAM w, LPARAM l) {
