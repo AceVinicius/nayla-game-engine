@@ -148,6 +148,31 @@ jobs:
           tools/ci/window-conformance.sh build WAYLAND '^integration/app_triangle$' 'surface created: '
           NAYLA_LINUX_WINDOW_SYSTEM=x11 tools/ci/window-conformance.sh build X11 '^integration/app_triangle$' 'surface created: '
 
+      # TEMPORARY (#171), to be reverted: a present that does nothing and an
+      # acquire that gives no image must each fail contract/gpu_present. All four
+      # runs happen before the step fails, so that the log shows each.
+      - name: TEMP prove TASK-171
+        if: env.BUILD_TYPE == 'Debug'
+        env:
+          PRESENT: 's/(static EngineResult present_image\(GpuSwapchain \*swapchain, GpuSwapchainStatus \*status\) \{\n)/$1    if (swapchain) {\n        *status = GPU_SWAPCHAIN_STATUS_READY;\n        swapchain->acquired = NULL;\n        return ENGINE_RESULT_SUCCESS;\n    }\n/'
+          ACQUIRE: 's/(static EngineResult acquire_image\(GpuSwapchain \*swapchain, GpuTexture \*\*out, GpuSwapchainStatus \*status\) \{\n)/$1    if (swapchain) {\n        *status = GPU_SWAPCHAIN_STATUS_SKIPPED;\n        return ENGINE_RESULT_SUCCESS;\n    }\n/'
+        run: |
+          set -uo pipefail
+          tools/factory build debug
+          failed=0
+          for system in wayland x11; do
+            export NAYLA_LINUX_WINDOW_SYSTEM="$system"
+            # Baseline: without it a CAUGHT proves nothing.
+            ctest --test-dir cmake-build-debug -R '^contract/gpu_present$' --no-tests=error --output-on-failure
+            for inject in PRESENT ACQUIRE; do
+              echo "== $system $inject"
+              tools/factory prove src/gpu/vulkan/swapchain.c "perl -0pi -e \"\$$inject\" \"\$F\"" '^contract/gpu_present$' | tee prove.log || failed=1
+              grep -q 'CAUGHT (test failed)' prove.log || failed=1
+              grep -q '✗' prove.log || failed=1
+            done
+          done
+          exit "$failed"
+
   ubuntu-release:
     needs: changes
     if: needs.changes.outputs.code == 'true'
