@@ -102,7 +102,7 @@ static EngineResult create_vk_device(GpuDevice *device, const GpuAdapter *adapte
     if (result != ENGINE_RESULT_SUCCESS) {
         return fail(device->instance, "vkEnumerateDeviceExtensionProperties", driver, result);
     }
-    const char *extensions[2];
+    const char *extensions[3];
     uint32_t extension_count = 0;
     *out_present = device->instance->surface_extension &&
                    gpu_vk_has_extension(items, count, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
@@ -112,9 +112,30 @@ static EngineResult create_vk_device(GpuDevice *device, const GpuAdapter *adapte
     if (gpu_vk_has_extension(items, count, PORTABILITY_SUBSET)) {
         extensions[extension_count++] = PORTABILITY_SUBSET;
     }
+    GpuVkMaintenanceRecord maintenance = device->instance->maintenance;
+    maintenance.swapchain = *out_present;
+    maintenance.swapchain_khr = gpu_vk_has_extension(items, count, GPU_VK_SWAPCHAIN_MAINTENANCE_KHR);
+    maintenance.swapchain_ext = gpu_vk_has_extension(items, count, GPU_VK_SWAPCHAIN_MAINTENANCE_EXT);
     engine_free(device->allocator, items);
 
+    /* The KHR structure is this one. An extension no driver lists is not asked. */
+    VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance1 = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
+    if (maintenance.swapchain_khr || maintenance.swapchain_ext) {
+        VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                                              .pNext = &maintenance1};
+        vkGetPhysicalDeviceFeatures2(adapter->physical_device, &features);
+        maintenance.feature = maintenance1.swapchainMaintenance1 == VK_TRUE;
+    }
+    const GpuVkMaintenance form = gpu_vk_swapchain_maintenance(&maintenance);
+    device->present_fences = form != GPU_VK_MAINTENANCE_NONE;
+    if (device->present_fences) {
+        extensions[extension_count++] = form == GPU_VK_MAINTENANCE_KHR ? GPU_VK_SWAPCHAIN_MAINTENANCE_KHR
+                                                                       : GPU_VK_SWAPCHAIN_MAINTENANCE_EXT;
+    }
+
     VkPhysicalDeviceVulkan13Features features13 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+                                                   .pNext = device->present_fences ? &maintenance1 : NULL,
                                                    .synchronization2 = VK_TRUE,
                                                    .dynamicRendering = VK_TRUE};
     VkPhysicalDeviceVulkan12Features features12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,

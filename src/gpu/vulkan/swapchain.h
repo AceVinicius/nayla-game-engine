@@ -23,6 +23,14 @@ typedef struct {
     bool fresh;     /* the layout is still undefined */
 } GpuVkSwapchainImage;
 
+/* More presents than a swapchain can have images may still hold theirs. */
+#define GPU_VK_MAX_PRESENT_FENCES (2u * GPU_VK_MAX_SWAPCHAIN_IMAGES)
+
+typedef struct {
+    VkFence vk;   /* VK_NULL_HANDLE: not yet made */
+    bool pending; /* a present was enqueued with it and it was not seen signalled */
+} GpuVkPresentFence;
+
 /* Semaphores are binary, so the two facts of gpu.md section 13 are recorded:
  * `wait_pending` for the acquire semaphore, `signalled` per image for the
  * present semaphore. */
@@ -47,6 +55,8 @@ struct GpuSwapchain {
                                     * `acquired`, after an acquire that named no image */
     bool submitted;                /* something was submitted since the acquire (GPU-085) */
     bool suboptimal;
+    /* Section 13: what configure and destroy wait for, where presents carry one. */
+    GpuVkPresentFence fences[GPU_VK_MAX_PRESENT_FENCES];
 };
 
 #endif

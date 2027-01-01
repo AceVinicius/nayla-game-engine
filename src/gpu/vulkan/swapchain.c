@@ -62,6 +62,10 @@ static void release_images(GpuSwapchain *swapchain) {
         swapchain->acquire[i] = VK_NULL_HANDLE;
         swapchain->waited[i] = 0;
     }
+    for (uint32_t i = 0; i < GPU_VK_MAX_PRESENT_FENCES; i++) {
+        vkDestroyFence(vk, swapchain->fences[i].vk, NULL);
+        swapchain->fences[i] = (GpuVkPresentFence){0};
+    }
     swapchain->count = 0;
     swapchain->slot = 0;
     swapchain->acquired = NULL;
@@ -74,16 +78,38 @@ static void release_all(GpuSwapchain *swapchain) {
     swapchain->vk = VK_NULL_HANDLE;
 }
 
+/* Until presentation has released what every enqueued present used. Without a
+ * timeout, like the queue's idle; no statement bounds it (section 16). */
+static VkResult wait_presents(GpuSwapchain *swapchain) {
+    VkFence pending[GPU_VK_MAX_PRESENT_FENCES];
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < GPU_VK_MAX_PRESENT_FENCES; i++) {
+        if (swapchain->fences[i].pending) {
+            pending[count++] = swapchain->fences[i].vk;
+        }
+    }
+    if (count == 0) {
+        return VK_SUCCESS;
+    }
+    const VkResult driver = vkWaitForFences(swapchain->device->vk, count, pending, VK_TRUE, UINT64_MAX);
+    if (driver == VK_SUCCESS) {
+        for (uint32_t i = 0; i < GPU_VK_MAX_PRESENT_FENCES; i++) {
+            swapchain->fences[i].pending = false;
+        }
+    }
+    return driver;
+}
+
 /* Before the swapchain or its semaphores are destroyed (GPU-081, section 13):
  * one empty submission waits on whatever still holds a signal, so that nothing
- * is waited on twice, and then the queue is idled. Idling does not prove that
- * presentation has finished with a semaphore; core WSI offers no such proof,
- * and this is only the common practice. VK_EXT_swapchain_maintenance1 would
- * give one (gpu.md section 16 item 4,
+ * is waited on twice, then the queue is idled, then the present fences are
+ * waited for. Idling alone does not prove that presentation has finished with a
+ * semaphore: without present fences this is only the common practice (gpu.md
+ * section 16 item 4,
  * https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html). A
- * failed submission changes no fact. If only the idle fails, the submission has
+ * failed submission changes no fact. If only a wait fails, the submission has
  * already taken the signals and their facts are cleared; the image stays
- * acquired, and a later call only idles. */
+ * acquired, and a later call only waits. */
 static EngineResult settle(GpuSwapchain *swapchain) {
     GpuDevice *device = swapchain->device;
     if (device->lost) {
@@ -116,6 +142,9 @@ static EngineResult settle(GpuSwapchain *swapchain) {
     }
     if (driver == VK_SUCCESS) {
         driver = vkQueueWaitIdle(device->queue.vk);
+    }
+    if (driver == VK_SUCCESS) {
+        driver = wait_presents(swapchain);
     }
     if (driver == VK_SUCCESS) {
         swapchain->acquired = NULL;
@@ -465,8 +494,54 @@ static VkResult signal_present(const GpuSwapchain *swapchain) {
     return vkQueueSubmit2(swapchain->device->queue.vk, 2 - skip, batches + skip, VK_NULL_HANDLE);
 }
 
+/* A fence that no present holds. A signalled one is reused and nothing is
+ * waited for (GPU-084, GPU-088). */
+static EngineResult take_fence(GpuSwapchain *swapchain, GpuVkPresentFence **out) {
+    GpuDevice *device = swapchain->device;
+    for (uint32_t i = 0; i < GPU_VK_MAX_PRESENT_FENCES; i++) {
+        GpuVkPresentFence *fence = &swapchain->fences[i];
+        if (fence->pending) {
+            const VkResult status = vkGetFenceStatus(device->vk, fence->vk);
+            if (status == VK_NOT_READY) {
+                continue;
+            }
+            if (status != VK_SUCCESS) {
+                return gpu_vk_device_fail(device, "vkGetFenceStatus", status);
+            }
+            fence->pending = false;
+        }
+        if (fence->vk == VK_NULL_HANDLE) {
+            const VkFenceCreateInfo info = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+            const VkResult made = vkCreateFence(device->vk, &info, NULL, &fence->vk);
+            if (made != VK_SUCCESS) {
+                fence->vk = VK_NULL_HANDLE;
+                return gpu_vk_device_fail(device, "vkCreateFence", made);
+            }
+        } else {
+            const VkResult reset = vkResetFences(device->vk, 1, &fence->vk);
+            if (reset != VK_SUCCESS) {
+                return gpu_vk_device_fail(device, "vkResetFences", reset);
+            }
+        }
+        *out = fence;
+        return ENGINE_RESULT_SUCCESS;
+    }
+    ENGINE_LOG_ERROR(device->instance->logger, "Gpu", "every present fence is still pending");
+    return ENGINE_RESULT_OUT_OF_MEMORY;
+}
+
 static EngineResult present_image(GpuSwapchain *swapchain, GpuSwapchainStatus *status) {
     GpuDevice *device = swapchain->device;
+    GpuVkPresentFence *fence = NULL;
+    if (device->present_fences) { /* first, so that a failure leaves everything */
+        const EngineResult taken = take_fence(swapchain, &fence);
+        if (taken != ENGINE_RESULT_SUCCESS) {
+            if (taken != ENGINE_RESULT_OUT_OF_MEMORY) {
+                swapchain->acquired = NULL; /* GPU-085 */
+            }
+            return taken;
+        }
+    }
 #ifdef NAYLA_GPU_VK_LINUX_SURFACES
     /* GPU-088: before presenting, as the driver's commit applies it. */
     if (is_wayland(swapchain) && !gpu_vk_wayland_pacing_request(&swapchain->surface->pacing)) {
@@ -485,7 +560,12 @@ static EngineResult present_image(GpuSwapchain *swapchain, GpuSwapchainStatus *s
     swapchain->acquired->signalled = true;
 
     const uint32_t index = (uint32_t)(swapchain->acquired - swapchain->images);
+    /* The KHR structure is this one. */
+    const VkSwapchainPresentFenceInfoEXT fence_info = {.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT,
+                                                       .swapchainCount = 1,
+                                                       .pFences = fence ? &fence->vk : NULL};
     const VkPresentInfoKHR info = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+                                   .pNext = fence ? &fence_info : NULL,
                                    .waitSemaphoreCount = 1,
                                    .pWaitSemaphores = &swapchain->acquired->present,
                                    .swapchainCount = 1,
@@ -497,6 +577,13 @@ static EngineResult present_image(GpuSwapchain *swapchain, GpuSwapchainStatus *s
     if (driver == VK_ERROR_OUT_OF_HOST_MEMORY || driver == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
         drop_pacing(swapchain);
         return gpu_vk_device_fail(device, "vkQueuePresentKHR", driver);
+    }
+    /* These enqueue the present, so its fence will signal:
+     * https://docs.vulkan.org/refpages/latest/refpages/source/vkQueuePresentKHR.html
+     * After any other error the backend can get, it is not waited for. */
+    if (fence) {
+        fence->pending = driver == VK_SUCCESS || driver == VK_SUBOPTIMAL_KHR || driver == VK_ERROR_OUT_OF_DATE_KHR ||
+                         driver == VK_ERROR_SURFACE_LOST_KHR;
     }
     swapchain->acquired->signalled = false;
     swapchain->acquired = NULL;

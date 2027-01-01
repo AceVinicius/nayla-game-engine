@@ -44,7 +44,7 @@
 /* ------------------------------------------------------------ forced results */
 
 static struct {
-    VkResult acquire, present, submit, idle; /* VK_SUCCESS: not forced */
+    VkResult acquire, present, submit, idle, fence_wait, fence_create; /* VK_SUCCESS: not forced */
     const VkSurfaceCapabilitiesKHR *capabilities;
     bool bad_index;        /* the next successful acquire names no image */
     VkSemaphore undrained; /* that acquire's semaphore, until a submission waits on it */
@@ -75,6 +75,57 @@ static void note_wait(VkSemaphore semaphore, uint64_t value) {
         waited.entries[i].semaphore = semaphore;
         waited.entries[i].value = value;
         waited.count += i == waited.count;
+    }
+}
+
+/* Each present fence, until the host has seen it signalled: nothing it covers
+ * may be destroyed or reset before (gpu.md section 13). */
+static struct {
+    struct {
+        VkFence fence;
+        VkSwapchainKHR swapchain;
+        VkSemaphore semaphore;
+        bool pending;
+    } entries[WAITED];
+    uint32_t presents, fenced, waits, destroyed_early; /* reset per pass */
+    uint32_t destroys;                                /* of swapchains and semaphores */
+} presented;
+
+static void note_present(const VkPresentInfoKHR *info, VkResult driver) {
+    presented.presents++;
+    const VkSwapchainPresentFenceInfoEXT *chain = info->pNext;
+    if (!chain || chain->sType != VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT || !chain->pFences ||
+        chain->pFences[0] == VK_NULL_HANDLE) {
+        return;
+    }
+    presented.fenced++;
+    if (driver == VK_ERROR_OUT_OF_HOST_MEMORY || driver == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
+        return;
+    }
+    uint32_t slot = WAITED;
+    for (uint32_t i = 0; i < WAITED; i++) {
+        if (presented.entries[i].fence == chain->pFences[0] || (slot == WAITED && !presented.entries[i].pending)) {
+            slot = i;
+            if (presented.entries[i].fence == chain->pFences[0]) {
+                break;
+            }
+        }
+    }
+    if (slot == WAITED) {
+        presented.destroyed_early++; /* more pending than this table: fail */
+        return;
+    }
+    presented.entries[slot].fence = chain->pFences[0];
+    presented.entries[slot].swapchain = info->pSwapchains[0];
+    presented.entries[slot].semaphore = info->pWaitSemaphores[0];
+    presented.entries[slot].pending = true;
+}
+
+static void note_signalled(VkFence fence) {
+    for (uint32_t i = 0; i < WAITED; i++) {
+        if (presented.entries[i].fence == fence) {
+            presented.entries[i].pending = false;
+        }
     }
 }
 
@@ -121,7 +172,87 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueuePresentKHR(VkQueue queue, const VkPresentI
         return result; /* the semaphore keeps its signal */
     }
     const VkResult driver = real(queue, info); /* anything else consumes it */
+    note_present(info, driver);
     return result == VK_SUCCESS ? driver : result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkWaitForFences(VkDevice device, uint32_t count, const VkFence *fences, VkBool32 all,
+                                               uint64_t timeout) {
+    REAL(vkWaitForFences);
+    const VkResult forced_result = take(&forced.fence_wait);
+    if (forced_result != VK_SUCCESS) {
+        return forced_result;
+    }
+    const VkResult driver = real(device, count, fences, all, timeout);
+    if (driver == VK_SUCCESS) {
+        presented.waits++;
+        for (uint32_t i = 0; i < count; i++) {
+            note_signalled(fences[i]);
+        }
+    }
+    return driver;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkGetFenceStatus(VkDevice device, VkFence fence) {
+    REAL(vkGetFenceStatus);
+    const VkResult driver = real(device, fence);
+    if (driver == VK_SUCCESS) {
+        note_signalled(fence);
+    }
+    return driver;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateFence(VkDevice device, const VkFenceCreateInfo *info,
+                                             const VkAllocationCallbacks *allocator, VkFence *out) {
+    REAL(vkCreateFence);
+    const VkResult forced_result = take(&forced.fence_create);
+    return forced_result != VK_SUCCESS ? forced_result : real(device, info, allocator, out);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkResetFences(VkDevice device, uint32_t count, const VkFence *fences) {
+    REAL(vkResetFences);
+    for (uint32_t i = 0; i < WAITED; i++) {
+        for (uint32_t f = 0; f < count; f++) {
+            presented.destroyed_early += presented.entries[i].pending && presented.entries[i].fence == fences[f];
+        }
+    }
+    return real(device, count, fences);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkDestroyFence(VkDevice device, VkFence fence, const VkAllocationCallbacks *allocator) {
+    REAL(vkDestroyFence);
+    for (uint32_t i = 0; fence != VK_NULL_HANDLE && i < WAITED; i++) {
+        if (presented.entries[i].fence == fence) {
+            presented.destroyed_early += presented.entries[i].pending;
+            presented.entries[i].fence = VK_NULL_HANDLE; /* the handle may be made again */
+            presented.entries[i].pending = false;
+        }
+    }
+    real(device, fence, allocator);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkDestroySemaphore(VkDevice device, VkSemaphore semaphore,
+                                              const VkAllocationCallbacks *allocator) {
+    REAL(vkDestroySemaphore);
+    if (semaphore != VK_NULL_HANDLE) {
+        presented.destroys++;
+        for (uint32_t i = 0; i < WAITED; i++) {
+            presented.destroyed_early += presented.entries[i].pending && presented.entries[i].semaphore == semaphore;
+        }
+    }
+    real(device, semaphore, allocator);
+}
+
+VKAPI_ATTR void VKAPI_CALL vkDestroySwapchainKHR(VkDevice device, VkSwapchainKHR swapchain,
+                                                 const VkAllocationCallbacks *allocator) {
+    REAL(vkDestroySwapchainKHR);
+    if (swapchain != VK_NULL_HANDLE) {
+        presented.destroys++;
+        for (uint32_t i = 0; i < WAITED; i++) {
+            presented.destroyed_early += presented.entries[i].pending && presented.entries[i].swapchain == swapchain;
+        }
+    }
+    real(device, swapchain, allocator);
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(VkQueue queue, uint32_t count, const VkSubmitInfo2 *submits,
@@ -761,7 +892,11 @@ static int x11_window(Rig *rig) {
         }
     }
     XMapWindow(forced.display, forced.window);
+    /* What follows expects the window and the swapchain at their first size: a
+     * mismatch may acquire as out of date. */
+    XResizeWindow(forced.display, forced.window, rig->width, rig->height);
     XSync(forced.display, False);
+    CHECK(configure(rig, rig->width, rig->height) == 0 && frames(rig, 5) == 0, "at the first size again");
     printf("x11 resize and hidden window: checked\n");
     return expect_errors(rig, 0);
 }
@@ -810,9 +945,94 @@ static int stopped_compositor(Rig *rig) {
     CHECK(skipped == 2, "no SKIPPED while the compositor is stopped");
 
     CHECK(kill(weston, SIGCONT) == 0, "SIGCONT");
+    /* Configure and destroy after the stop, with its presents outstanding. Never
+     * during it: the driver's own round trip would hang (section 16 item 7). */
+    CHECK(configure(rig, rig->width, rig->height) == 0 && frames(rig, 1) == 0, "configure after the stop");
+    gpu_swapchain_destroy(rig->swapchain);
+    CHECK(rig->tracker.live_count == 0, "the swapchain leaks");
+    CHECK(open_swapchain(rig) == 0 && configure(rig, rig->width, rig->height) == 0, "reopen");
     CHECK(frames(rig, 5) == 0, "presenting again");
     printf("wayland stopped compositor: checked\n");
     return expect_errors(rig, 0);
+}
+
+/* Configure and destroy right after a present, with no image acquired. */
+static int after_present(Rig *rig) {
+    CHECK(frames(rig, 3) == 0, "frames");
+    CHECK(configure(rig, rig->width, rig->height) == 0 && frames(rig, 1) == 0, "configure");
+    gpu_swapchain_destroy(rig->swapchain);
+    CHECK(rig->tracker.live_count == 0, "the swapchain leaks");
+    CHECK(open_swapchain(rig) == 0 && configure(rig, rig->width, rig->height) == 0, "reopen");
+    return expect_errors(rig, 0);
+}
+
+/* gpu.md section 13: a fence that cannot be waited for destroys nothing, and
+ * one that cannot be made leaves the image to present again. */
+static int fence_failures(Rig *rig) {
+    GpuTexture *image = NULL;
+    for (int acquired = 0; acquired < 2; acquired++) {
+        CHECK(configure(rig, rig->width, rig->height) == 0 && frames(rig, 1) == 0, "frame");
+        CHECK(!acquired || acquire(rig, &image) == 0, "acquire");
+        const uint32_t destroys = presented.destroys;
+        forced.fence_wait = VK_ERROR_OUT_OF_HOST_MEMORY;
+        EXPECT(gpu_swapchain_configure(rig->swapchain, rig->width, rig->height), ENGINE_RESULT_OUT_OF_MEMORY);
+        CHECK(forced.fence_wait == VK_SUCCESS, "no fence was waited for");
+        CHECK(presented.destroys == destroys, "destroyed after a failed wait");
+        GpuSwapchainInfo info;
+        EXPECT(gpu_swapchain_get_info(rig->swapchain, &info), ENGINE_RESULT_INVALID_STATE);
+        CHECK(configure(rig, rig->width, rig->height) == 0 && frames(rig, 3) == 0, "the retry");
+        CHECK(expect_errors(rig, 1) == 0, "failed wait in configure");
+    }
+
+    CHECK(frames(rig, 1) == 0, "frame");
+    const uint32_t destroys = presented.destroys;
+    forced.fence_wait = VK_ERROR_OUT_OF_HOST_MEMORY;
+    gpu_swapchain_destroy(rig->swapchain);
+    CHECK(rig->tracker.live_count == 1 && presented.destroys == destroys, "a swapchain in use was destroyed");
+    CHECK(expect_errors(rig, 2) == 0, "failed wait in destroy");
+    gpu_swapchain_destroy(rig->swapchain); /* this test's own cleanup */
+    CHECK(rig->tracker.live_count == 0, "the swapchain leaks");
+    CHECK(open_swapchain(rig) == 0 && configure(rig, rig->width, rig->height) == 0, "reopen");
+
+    /* A configure left no fence, so the next present makes one. */
+    CHECK(acquire(rig, &image) == 0 && submit(rig, image) == 0, "frame");
+    GpuSwapchainStatus status = GPU_SWAPCHAIN_STATUS_READY;
+    forced.fence_create = VK_ERROR_OUT_OF_HOST_MEMORY;
+    EXPECT(gpu_swapchain_present(rig->swapchain, &status), ENGINE_RESULT_OUT_OF_MEMORY);
+    CHECK(status == GPU_SWAPCHAIN_STATUS_NONE, "status not reset");
+    CHECK(present(rig, GPU_SWAPCHAIN_STATUS_READY) == 0, "the retry");
+    CHECK(configure(rig, rig->width, rig->height) == 0 && frames(rig, 3) == 0, "after it");
+    return expect_errors(rig, 1);
+}
+
+/* Asked of the driver, not of the backend: all that present fences need, in
+ * one form. */
+static bool driver_offers_present_fences(VkPhysicalDevice device) {
+    static VkExtensionProperties instance[512], own[512];
+    uint32_t instance_count = 512, own_count = 512;
+    if (vkEnumerateInstanceExtensionProperties(NULL, &instance_count, instance) < VK_SUCCESS ||
+        vkEnumerateDeviceExtensionProperties(device, NULL, &own_count, own) < VK_SUCCESS) {
+        return false;
+    }
+    bool capabilities2 = false, surface[2] = {false}, swapchain[2] = {false};
+    for (uint32_t i = 0; i < instance_count; i++) {
+        capabilities2 |= strcmp(instance[i].extensionName, "VK_KHR_get_surface_capabilities2") == 0;
+        surface[0] |= strcmp(instance[i].extensionName, "VK_KHR_surface_maintenance1") == 0;
+        surface[1] |= strcmp(instance[i].extensionName, "VK_EXT_surface_maintenance1") == 0;
+    }
+    for (uint32_t i = 0; i < own_count; i++) {
+        swapchain[0] |= strcmp(own[i].extensionName, "VK_KHR_swapchain_maintenance1") == 0;
+        swapchain[1] |= strcmp(own[i].extensionName, "VK_EXT_swapchain_maintenance1") == 0;
+    }
+    if (!capabilities2 || !((surface[0] && swapchain[0]) || (surface[1] && swapchain[1]))) {
+        return false;
+    }
+    VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT maintenance = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
+    VkPhysicalDeviceFeatures2 features = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                                          .pNext = &maintenance};
+    vkGetPhysicalDeviceFeatures2(device, &features);
+    return maintenance.swapchainMaintenance1 == VK_TRUE;
 }
 
 /* GPU-072, GPU-014. Last: the loss is sticky. */
@@ -832,6 +1052,24 @@ static int surface_loss(Rig *rig) {
     CHECK_OK(gpu_swapchain_get_info(rig->swapchain, &info));
     CHECK(submit(rig, NULL) == 0 && wait_for(rig, rig->last) == 0, "the device is not lost");
     return expect_errors(rig, 1);
+}
+
+/* Every case that presents; run once on each path. */
+static int presenting(Rig *rig, bool wayland) {
+    CHECK(misuse(rig) == 0, "misuse");
+    CHECK(many_frames(rig) == 0, "many_frames");
+    CHECK(driver_results(rig) == 0, "driver_results");
+    CHECK(bad_image_index(rig) == 0, "bad_image_index");
+    CHECK(surface_records(rig) == 0, "surface_records");
+    CHECK(after_present(rig) == 0, "after_present");
+    CHECK(!rig->device->present_fences || fence_failures(rig) == 0, "fence_failures");
+    if (wayland) {
+        CHECK(paced(rig) == 0, "paced");
+        CHECK(stopped_compositor(rig) == 0, "stopped_compositor");
+    } else {
+        CHECK(x11_window(rig) == 0, "x11_window");
+    }
+    return 0;
 }
 
 static int open_objects(Rig *rig, GpuAdapter *adapter) {
@@ -954,21 +1192,33 @@ static int run(Rig *rig) {
     CHECK(null_arguments(rig) == 0, "null_arguments");
     CHECK(creation(rig) == 0, "creation");
     CHECK(swapchain_limit(rig) == 0, "swapchain_limit");
-    CHECK(misuse(rig) == 0, "misuse");
-    CHECK(many_frames(rig) == 0, "many_frames");
-    CHECK(driver_results(rig) == 0, "driver_results");
-    CHECK(bad_image_index(rig) == 0, "bad_image_index");
-    CHECK(surface_records(rig) == 0, "surface_records");
-    if (wayland) {
-        CHECK(paced(rig) == 0, "paced");
-        CHECK(stopped_compositor(rig) == 0, "stopped_compositor");
-    } else {
-        CHECK(x11_window(rig) == 0, "x11_window");
+    /* With present fences where the driver offers them, then on the same driver
+     * with them forced off. */
+    const bool offered = driver_offers_present_fences(rig->device->physical_device);
+    CHECK(rig->device->present_fences == offered, "the driver %s present fences and the backend %s them",
+          offered ? "offers" : "lacks", offered ? "does not use" : "uses");
+    printf("present fences: %s\n", offered ? "active" : "SKIPPED, the driver lacks them");
+    for (int pass = offered ? 0 : 1; pass < 2; pass++) {
+        CHECK(configure(rig, rig->width, rig->height) == 0, "configure");
+        rig->device->present_fences = pass == 0;
+        presented.presents = presented.fenced = presented.waits = 0;
+        waited.reuses = 0;
+        CHECK(presenting(rig, wayland) == 0, "with present fences %s", pass == 0 ? "on" : "off");
+        CHECK(presented.presents > 0 && presented.fenced == (pass == 0 ? presented.presents : 0),
+              "%u of %u presents carried a fence", (unsigned)presented.fenced, (unsigned)presented.presents);
+        CHECK((presented.waits > 0) == (pass == 0), "%u fence waits", (unsigned)presented.waits);
+        CHECK(presented.destroyed_early == 0, "%u uses of something a present still held",
+              (unsigned)presented.destroyed_early);
+        printf("presenting, present fences %s: checked\n", pass == 0 ? "on" : "off");
     }
+    rig->device->present_fences = offered;
     CHECK(surface_loss(rig) == 0, "surface_loss");
 
     CHECK(close_objects(rig) == 0, "close");
     CHECK(expect_errors(rig, 0) == 0, "teardown");
+    /* Again: surface_loss presented after the passes. */
+    CHECK(presented.destroyed_early == 0, "%u uses of something a present still held",
+          (unsigned)presented.destroyed_early);
     for (Loss kind = DEVICE_LOST_BEFORE_PRESENT; kind <= DEVICE_LOST_IN_CONFIGURE; kind++) {
         CHECK(loss(rig, adapter, kind) == 0, "loss %d", (int)kind);
     }
