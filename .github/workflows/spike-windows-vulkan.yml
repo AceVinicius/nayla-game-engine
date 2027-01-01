@@ -1,0 +1,313 @@
+# THROWAWAY (issue #167): Vulkan offscreen and present on the hosted Windows
+# runner. Never merged. One run answers all questions; later steps run even when
+# an earlier one fails. "wrong digest" is expected to be red.
+name: spike-windows-vulkan
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CMAKE_VERSION: "4.5.1"
+  SDK_VERSION: "1.4.370.0"
+  SDK_SHA256: 05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102
+  RUNTIME_SHA256: c6da9e9a9cd77302e93fa4d1c5e1bbe7587abad80108d5dbebebe0d9ee9dd82f
+  MESA_VERSION: "26.3.3"
+  MESA_SHA256: 13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  wrong-digest:
+    name: wrong digest stops the run (expected to fail)
+    if: github.head_ref == 'task/167-windows-vulkan-spike'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The first digit of the pinned digest is changed from c to d.
+      - name: Download with one digit of the expected SHA-256 changed
+        run: >
+          spike/windows/fetch.sh
+          "https://sdk.lunarg.com/sdk/download/$SDK_VERSION/windows/VulkanRT-X64-$SDK_VERSION-Components.zip"
+          "$RUNNER_TEMP/runtime.zip" "d${RUNTIME_SHA256:1}"
+
+      - name: Must not run
+        run: echo "REACHED the step after a wrong digest"
+
+  spike:
+    name: spike
+    if: github.head_ref == 'task/167-windows-vulkan-spike'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - run: git config --global core.autocrlf true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Runner facts
+        shell: pwsh
+        run: |
+          "image: $env:ImageOS $env:ImageVersion"
+          [Environment]::OSVersion.VersionString
+          whoami /groups | Select-String 'Mandatory'
+          $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrator')
+          "administrator: $admin"
+          Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' | Format-List EnableLUA
+          "System32 vulkan-1.dll: $(Test-Path C:\Windows\System32\vulkan-1.dll)"
+          "HKLM Khronos key: $(Test-Path HKLM:\SOFTWARE\Khronos\Vulkan)"
+          Get-ChildItem env: | Where-Object Name -Match '^VK|VULKAN' | Format-Table -HideTableHeaders
+
+      - name: Install CMake
+        run: |
+          python -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/Scripts/pip" install -q "cmake==$CMAKE_VERSION"
+          cygpath -w "$RUNNER_TEMP/tools/Scripts" >> "$GITHUB_PATH"
+
+      - name: Download and check the packages
+        run: |
+          dl="$RUNNER_TEMP/dl"
+          mkdir -p "$dl"
+          base="https://sdk.lunarg.com/sdk/download/$SDK_VERSION/windows"
+          spike/windows/fetch.sh "$base/vulkansdk-windows-X64-$SDK_VERSION.exe" "$dl/sdk.exe" "$SDK_SHA256"
+          spike/windows/fetch.sh "$base/VulkanRT-X64-$SDK_VERSION-Components.zip" "$dl/runtime.zip" "$RUNTIME_SHA256"
+          spike/windows/fetch.sh \
+            "https://github.com/pal1000/mesa-dist-win/releases/download/$MESA_VERSION/mesa3d-$MESA_VERSION-release-msvc.7z" \
+            "$dl/mesa.7z" "$MESA_SHA256"
+
+      - name: Install the SDK, the loader and lavapipe
+        run: |
+          dl="$RUNNER_TEMP/dl"
+          sdk="$RUNNER_TEMP/VulkanSDK"
+          start=$SECONDS
+          "$dl/sdk.exe" --root "$(cygpath -w "$sdk")" --accept-licenses --default-answer \
+            --confirm-command install copy_only=1
+          echo "SDK installer (copy_only=1): $((SECONDS - start)) s"
+          du -sh "$sdk"
+          du -sh "$sdk"/*
+          echo "vulkan-1.dll inside the SDK tree:"
+          find "$sdk" -iname 'vulkan-1.dll'
+          echo "(end of list)"
+          start=$SECONDS
+          7z x -bso0 -bsp0 -o"$(cygpath -w "$RUNNER_TEMP/runtime")" "$(cygpath -w "$dl/runtime.zip")"
+          echo "runtime zip: $((SECONDS - start)) s"
+          start=$SECONDS
+          7z x -bso0 -bsp0 -o"$(cygpath -w "$RUNNER_TEMP/mesa")" "$(cygpath -w "$dl/mesa.7z")" x64
+          echo "mesa x64 extraction: $((SECONDS - start)) s"
+          ls -l "$RUNNER_TEMP/mesa/x64" | grep -iE 'lvp|vulkan'
+          cat "$RUNNER_TEMP/mesa/x64/lvp_icd.x86_64.json"
+          rt="$RUNNER_TEMP/runtime/VulkanRT-X64-$SDK_VERSION-Components/x64"
+          echo "VULKAN_SDK=$(cygpath -m "$sdk")" >> "$GITHUB_ENV"
+          cygpath -w "$rt" >> "$GITHUB_PATH"
+
+      - name: Configure and build, unmodified sources, warnings as errors
+        id: build
+        if: ${{ !cancelled() }}
+        run: |
+          cmake --version
+          cmake -S . -B build -A x64 -DNAYLA_GPU_BACKEND=vulkan -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          status=0
+          for config in Debug Release; do
+            cmake --build build --config "$config" --parallel 2>&1 | tee "$RUNNER_TEMP/build-$config.log" || status=1
+            echo "--- $config: compiler and linker diagnostics"
+            grep -E '(warning|error) [A-Z]+[0-9]+' "$RUNNER_TEMP/build-$config.log" | sort -u || echo "(none)"
+          done
+          grep -E '^set\(CMAKE_C_COMPILER(_ID|_VERSION)? ' build/CMakeFiles/*/CMakeCCompiler.cmake | tr -d '\r'
+          exit "$status"
+
+      - name: Build without warnings as errors (only if the step above failed)
+        if: ${{ !cancelled() && steps.build.outcome == 'failure' }}
+        run: |
+          cmake -S . -B build -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF
+          for config in Debug Release; do
+            cmake --build build --config "$config" --parallel || echo "$config: still fails"
+          done
+
+      - name: Build the probe
+        if: ${{ !cancelled() }}
+        run: |
+          cmake -S spike/windows/probe -B build-probe -A x64
+          cmake --build build-probe --config Release
+          where vulkan-1.dll
+          vulkaninfo --summary || echo "vulkaninfo without a driver: exit $?"
+
+      - name: "PROOF: the probe with no driver registered (expected to fail)"
+        id: nodriver
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: build-probe/Release/probe.exe
+
+      - name: Without a registered driver
+        if: ${{ !cancelled() }}
+        run: |
+          echo "probe step outcome without a driver: ${{ steps.nodriver.outcome }}"
+          status=0
+          build/tests/gpu/Debug/test_gpu_instance.exe || status=$?
+          echo "test_gpu_instance, no driver registered: exit $status"
+          echo "--- VK_DRIVER_FILES names lavapipe, nothing in the registry"
+          status=0
+          VK_DRIVER_FILES="$(cygpath -w "$RUNNER_TEMP/mesa/x64/lvp_icd.x86_64.json")" VK_LOADER_DEBUG=info \
+            build/tests/gpu/Debug/test_gpu_instance.exe > "$RUNNER_TEMP/env.log" 2>&1 || status=$?
+          grep -iE 'elevated|FAIL|adapter' "$RUNNER_TEMP/env.log" | sort -u || true
+          echo "test_gpu_instance, VK_DRIVER_FILES only: exit $status"
+
+      - name: Register the driver and the validation layer (HKLM)
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $driver = (Resolve-Path "$env:RUNNER_TEMP\mesa\x64\lvp_icd.x86_64.json").Path
+          $layer = (Resolve-Path "$env:VULKAN_SDK\Bin\VkLayer_khronos_validation.json").Path
+          New-Item -Force 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' | Out-Null
+          New-Item -Force 'HKLM:\SOFTWARE\Khronos\Vulkan\ExplicitLayers' | Out-Null
+          New-ItemProperty 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Name $driver -PropertyType DWord -Value 0 | Out-Null
+          New-ItemProperty 'HKLM:\SOFTWARE\Khronos\Vulkan\ExplicitLayers' -Name $layer -PropertyType DWord -Value 0 | Out-Null
+          reg query HKLM\SOFTWARE\Khronos\Vulkan /s
+
+      - name: With the registered driver
+        if: ${{ !cancelled() }}
+        run: |
+          vulkaninfo --summary
+          build-probe/Release/probe.exe integrity
+          build/tests/gpu/Debug/test_gpu_instance.exe
+
+      - name: Tests, unmodified (Debug, Release)
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          for config in Debug Release; do
+            echo "=== $config: GPU tests"
+            ctest --test-dir build -C "$config" -R '^contract/gpu_' --output-on-failure || status=1
+            echo "=== $config: everything else"
+            ctest --test-dir build -C "$config" -E '^contract/gpu_' --output-on-failure || status=1
+          done
+          exit "$status"
+
+      # Which ways of hiding the driver or the layer work: at the runner's own
+      # integrity level, and from a copy of the test labelled Medium.
+      - name: Hiding the driver or the layer
+        if: ${{ !cancelled() }}
+        run: |
+          high=build/tests/gpu/Debug/test_gpu_instance.exe
+          medium=build/tests/gpu/Debug/test_gpu_instance_medium.exe
+          cp "$high" "$medium"
+          MSYS_NO_PATHCONV=1 icacls "$(cygpath -w "$medium")" /setintegritylevel Medium
+          cp build-probe/Release/probe.exe build-probe/Release/probe_medium.exe
+          MSYS_NO_PATHCONV=1 icacls "$(cygpath -w build-probe/Release/probe_medium.exe)" /setintegritylevel Medium
+          build-probe/Release/probe.exe integrity
+          build-probe/Release/probe_medium.exe integrity
+          missing="$(cygpath -w "$RUNNER_TEMP/no-such")"
+          for exe in "$high" "$medium"; do
+            for setting in NONE=1 "VK_DRIVER_FILES=$missing.json" 'VK_LOADER_DRIVERS_DISABLE=*' \
+              "VK_LAYER_PATH=$missing" VK_LOADER_LAYERS_DISABLE=VK_LAYER_KHRONOS_validation; do
+              status=0
+              env "$setting" "$exe" > "$RUNNER_TEMP/hide.log" 2>&1 || status=$?
+              echo "$(basename "$exe") with ${setting%%=*}: exit $status; $(grep -aE 'FAIL|^validation' "$RUNNER_TEMP/hide.log" | head -n1 | tr -d '\r')"
+            done
+          done
+
+      # The smallest fixes tried here: label the policy tests' binary Medium, and
+      # accept either name of the usage VUID (found on macOS, #166).
+      - name: Tests with the trial fixes (Debug, Release)
+        if: ${{ !cancelled() }}
+        run: |
+          cat >> tests/gpu/CMakeLists.txt <<'EOF'
+
+          if(WIN32)
+            add_custom_command(TARGET test_gpu_instance POST_BUILD
+              COMMAND icacls "$<TARGET_FILE:test_gpu_instance>" /setintegritylevel Medium VERBATIM)
+          endif()
+          EOF
+          sed -i 's/usage-requiredbitmask/usage-/' tests/gpu/CMakeLists.txt
+          git diff --stat
+          rm -f build/tests/gpu/*/test_gpu_instance*.exe
+          cmake -S . -B build
+          status=0
+          for config in Debug Release; do
+            cmake --build build --config "$config" --parallel > "$RUNNER_TEMP/fix.log" || { cat "$RUNNER_TEMP/fix.log"; status=1; }
+            echo "=== $config with trial fixes"
+            ctest --test-dir build -C "$config" --output-on-failure || status=1
+          done
+          echo "=== the adapter the tests used"
+          ctest --test-dir build -C Debug -R '^contract/gpu_instance$' -V --no-tests=error | grep -E 'adapter|validation:'
+          exit "$status"
+
+      - name: window-conformance.sh
+        if: ${{ !cancelled() }}
+        run: |
+          bash --version | head -n1
+          grep --version | head -n1
+          run() {
+            status=0
+            "$@" > "$RUNNER_TEMP/wc.log" 2>&1 || status=$?
+            grep -aE 'native window type|window-conformance|Test not available|tests passed|No tests' "$RUNNER_TEMP/wc.log" || true
+            echo "=> exit $status"
+          }
+          echo "--- unmodified"
+          run tools/ci/window-conformance.sh build WIN32
+          echo "--- with CTEST_CONFIGURATION_TYPE=Debug"
+          export CTEST_CONFIGURATION_TYPE=Debug
+          run tools/ci/window-conformance.sh build WIN32
+          echo "--- with it, expecting the wrong type (must fail)"
+          run tools/ci/window-conformance.sh build X11
+          echo "--- bytes of the line ctest prints"
+          ctest --test-dir build -R '^contract/platform_window$' -V | grep -a -m1 'native window type' | od -c
+          echo "--- a copy that strips carriage returns"
+          mkdir -p "$RUNNER_TEMP/wc"
+          sed 's/2>&1)" || status=\$?/2>\&1 | tr -d "\\r")" || status=$?/' tools/ci/window-conformance.sh > "$RUNNER_TEMP/wc/w.sh"
+          grep -n 'tr -d' "$RUNNER_TEMP/wc/w.sh"
+          run bash "$RUNNER_TEMP/wc/w.sh" build WIN32
+
+      - name: Present probe, no present fence
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: build-probe/Release/probe.exe
+
+      - name: Present probe, VK_EXT_swapchain_maintenance1 present fence
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: build-probe/Release/probe.exe fence
+
+      # Only headers, the import library and the validation layer of the SDK, the
+      # loader DLL of the runtime zip, and two files of Mesa.
+      - name: The smallest set of files
+        if: ${{ !cancelled() }}
+        run: |
+          full="$RUNNER_TEMP/VulkanSDK"
+          min="$RUNNER_TEMP/min"
+          mkdir -p "$min/sdk/Include" "$min/sdk/Lib" "$min/sdk/Bin" "$min/driver"
+          cp -r "$full/Include/vulkan" "$full/Include/vk_video" "$min/sdk/Include/"
+          cp "$full/Lib/vulkan-1.lib" "$min/sdk/Lib/"
+          cp "$full/Bin/VkLayer_khronos_validation.dll" "$full/Bin/VkLayer_khronos_validation.json" "$min/sdk/Bin/"
+          cp "$RUNNER_TEMP/mesa/x64/vulkan_lvp.dll" "$RUNNER_TEMP/mesa/x64/lvp_icd.x86_64.json" "$min/driver/"
+          du -sh "$min"/sdk/* "$min/driver"
+          du -sh "$min/sdk"
+          mv "$full" "$full.hidden"
+          mv "$RUNNER_TEMP/mesa" "$RUNNER_TEMP/mesa.hidden"
+          echo "SMALL_ROOT=$(cygpath -m "$min")" >> "$GITHUB_ENV"
+
+      - name: Register the smallest set
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Remove-Item -Recurse 'HKLM:\SOFTWARE\Khronos\Vulkan'
+          New-Item -Force 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' | Out-Null
+          New-Item -Force 'HKLM:\SOFTWARE\Khronos\Vulkan\ExplicitLayers' | Out-Null
+          $driver = (Resolve-Path "$env:SMALL_ROOT\driver\lvp_icd.x86_64.json").Path
+          $layer = (Resolve-Path "$env:SMALL_ROOT\sdk\Bin\VkLayer_khronos_validation.json").Path
+          New-ItemProperty 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Name $driver -PropertyType DWord -Value 0 | Out-Null
+          New-ItemProperty 'HKLM:\SOFTWARE\Khronos\Vulkan\ExplicitLayers' -Name $layer -PropertyType DWord -Value 0 | Out-Null
+          reg query HKLM\SOFTWARE\Khronos\Vulkan /s
+
+      - name: Build and GPU tests with the smallest set
+        if: ${{ !cancelled() }}
+        run: |
+          export VULKAN_SDK="$SMALL_ROOT/sdk"
+          cmake -S . -B build-min -A x64 -DNAYLA_GPU_BACKEND=vulkan -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+          grep -E '^Vulkan_(LIBRARY|INCLUDE_DIR)' build-min/CMakeCache.txt
+          cmake --build build-min --config Debug --parallel > "$RUNNER_TEMP/min.log" || { cat "$RUNNER_TEMP/min.log"; exit 1; }
+          ctest --test-dir build-min -C Debug -R '^contract/gpu_' --output-on-failure
