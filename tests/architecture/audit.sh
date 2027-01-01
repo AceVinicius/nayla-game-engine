@@ -87,7 +87,7 @@ printf '#!/bin/sh\nexit 0\n' >"$WORK/bin/cmake"
 chmod +x "$WORK"/bin/* || exit 1
 export PATH="$WORK/bin:$PATH" FACTORY_REPO=owner/repo GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
-unset CLAUDE_PID FACTORY_OWNER_PID FACTORY_ROOT AUDIT_ROLE AUDIT_DRY_RUN AUDIT_STATE_DIR AUDIT_TIMEOUT
+unset CLAUDE_PID FACTORY_OWNER_PID FACTORY_ROOT AUDIT_ROLE AUDIT_DRY_RUN AUDIT_STATE_DIR AUDIT_TIMEOUT AUDIT_LOCK_WAIT
 ROLES="qa security lead agent"
 
 fixtures() {
@@ -537,6 +537,33 @@ audit_skips_while_another_runs() {
     audit qa; is 0 "lock of a dead audit" || return 1
     ran "after the dead one"
 }
+# launchd starts every job missed during sleep at once: a scheduled run waits.
+audit_scheduled_run_waits_for_the_lock() {
+    sleep 60 >/dev/null 2>&1 & SLEEPER=$!
+    FACTORY_OWNER_PID=$SLEEPER "$REPO/tools/factory" claim audit >/dev/null || return 1
+    AUDIT_LOCK_WAIT=30 "$REPO/tools/audit" qa >"$FIX/out" 2>&1 &
+    local pid=$!
+    sleep 2
+    kill -0 "$pid" 2>/dev/null && [ ! -e "$FIX/args" ] ||
+        { OUT="$(cat "$FIX/out")"; kill "$SLEEPER"; fail "did not wait"; return 1; }
+    # main moves while it waits: the run takes the commit after the lock.
+    git -C "$REPO" commit -q --allow-empty -m later && git -C "$REPO" push -q origin main || return 1
+    kill "$SLEEPER"; wait "$SLEEPER" 2>/dev/null
+    wait "$pid"; RC=$?; OUT="$(cat "$FIX/out")"
+    is 0 "after the wait" || return 1
+    ran "after the wait" || return 1
+    [ "$(cat "$(sha_file)")" = "$(git -C "$REPO" rev-parse main)" ] || fail "not the commit after the lock"
+}
+audit_wait_for_the_lock_is_bounded() {
+    sleep 60 >/dev/null 2>&1 & SLEEPER=$!
+    FACTORY_OWNER_PID=$SLEEPER "$REPO/tools/factory" claim audit >/dev/null || return 1
+    local start=$SECONDS
+    AUDIT_LOCK_WAIT=2 audit qa; is 0 "gave up" || return 1
+    kill "$SLEEPER"
+    [ $((SECONDS - start)) -ge 2 ] || { fail "did not wait"; return 1; }
+    says "another audit" && not_ran "gave up" || return 1
+    AUDIT_LOCK_WAIT=soon audit qa; is 2 "not a number"
+}
 audit_needs_origin_and_skill() {
     git -C "$REPO" remote set-url origin "$FIX/gone" || return 1
     audit qa; is 2 "fetch failed" || return 1
@@ -588,6 +615,8 @@ install_gives_each_role_its_own_day() {
         audit --install "$role"; is 0 "$role" || return 1
         OUT="$(cat "$HOME/Library/LaunchAgents/com.nayla.audit-$role.plist")" || return 1
         says "<key>Weekday</key><integer>$day</integer>" || return 1
+        # The default timeout of every role: the others can all be ahead of it.
+        says '<key>AUDIT_LOCK_WAIT</key><string>14400</string>' || return 1
     done
 }
 install_refuses_other_hosts() {

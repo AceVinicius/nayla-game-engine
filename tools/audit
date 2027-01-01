@@ -13,14 +13,18 @@
 # A new role: add it to ROLES and write .claude/skills/audit-<role>/SKILL.md.
 # The developer role is tools/queue.
 # Logs in <git dir>/audit-logs. Exit: 0 done or skipped, 1 the audit failed, 2 error.
-# The session is stopped after AUDIT_TIMEOUT seconds (default one hour).
+# The session is stopped after AUDIT_TIMEOUT seconds (default one hour). While
+# another audit runs, a run skips, or waits up to AUDIT_LOCK_WAIT seconds: the
+# installed jobs do, as launchd starts all those missed during sleep together.
 
 set -uo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FACTORY="$PROJECT_DIR/tools/factory"
 ROLES="qa security lead agent"
-TIMEOUT="${AUDIT_TIMEOUT:-3600}"
+DEFAULT_TIMEOUT=3600
+TIMEOUT="${AUDIT_TIMEOUT:-$DEFAULT_TIMEOUT}"
+LOCK_WAIT="${AUDIT_LOCK_WAIT:-0}"
 
 say() { echo "audit: $*"; }
 die() { say "$*" >&2; exit 2; }
@@ -75,6 +79,8 @@ schedule() {
         [ "$r" != "$role" ] || break
     done
     log="$(xml "$LOGS/launchd-$role.log")"
+    # Long enough for every other role to run to its timeout first.
+    local wait=$(($(wc -w <<<"$ROLES") * DEFAULT_TIMEOUT))
     # One lock serves every audit, so each role has its own weekday (the first of
     # ROLES on Monday) at 09:00; launchd runs a job missed during sleep on wake.
     cat >"$plist" <<PLIST || die "cannot write $plist"
@@ -89,7 +95,7 @@ schedule() {
         <string>$role</string>
     </array>
     <key>EnvironmentVariables</key>
-    <dict><key>PATH</key><string>$(xml "$path")</string></dict>
+    <dict><key>PATH</key><string>$(xml "$path")</string><key>AUDIT_LOCK_WAIT</key><string>$wait</string></dict>
     <key>StartCalendarInterval</key>
     <dict><key>Weekday</key><integer>$day</integer><key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer></dict>
     <key>StandardOutPath</key><string>$log</string>
@@ -121,15 +127,23 @@ for cmd in "${denied_commands[@]}"; do
 done
 
 [[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] || die "AUDIT_TIMEOUT is not a number of seconds"
+[[ "$LOCK_WAIT" =~ ^(0|[1-9][0-9]*)$ ]] || die "AUDIT_LOCK_WAIT is not a number of seconds"
 mkdir -p "$LOGS" "$STATE" || die "cannot create $LOGS"
 # One audit at a time; the claim of a dead process can be taken (tools/factory).
 export FACTORY_OWNER_PID=$$
-"$FACTORY" claim audit >/dev/null
-case $? in
-    0) ;;
-    3) say "skipped: another audit is running"; exit 0 ;;
-    *) die "cannot lock" ;;
-esac
+# Counts its own sleeps, not the clock, which runs on while the host sleeps.
+waited=0
+while :; do
+    "$FACTORY" claim audit >/dev/null
+    case $? in
+        0) break ;;
+        3) ;;
+        *) die "cannot lock" ;;
+    esac
+    [ "$waited" -lt "$LOCK_WAIT" ] || { say "skipped: another audit is running"; exit 0; }
+    sleep 1
+    waited=$((waited + 1))
+done
 tree="" child="" log="" proposals=""
 # The session runs in its own process group: end all of it.
 stop_claude() {
