@@ -28,6 +28,7 @@ typedef struct {
     void *queue;    /* ours */
     void *wrapper;  /* of the window's wl_surface, so callbacks join `queue` */
     void *callback; /* the outstanding frame callback, or NULL */
+    bool broken;    /* a wait found the connection unusable */
 } GpuVkWaylandPacing;
 
 struct GpuSurface {

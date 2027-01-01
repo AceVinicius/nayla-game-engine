@@ -35,6 +35,11 @@
 /* GPU-084's second, and what a call that keeps it may take at most. */
 #define ACQUIRE_LIMIT_NS (1500u * MS_NS)
 #define FRAMES 320
+/* Command buffers used in turn, waited for only on reuse. One more than a
+ * swapchain's images, so that no such wait covers an acquire semaphore's own
+ * submission before the backend must. */
+#define COMMANDS (GPU_VK_MAX_SWAPCHAIN_IMAGES + 1)
+#define WAITED 64
 
 /* ------------------------------------------------------------ forced results */
 
@@ -45,6 +50,30 @@ static struct {
     Display *display;
     Window window;
 } forced;
+
+/* What the host has seen finish, against the submission that waited on each
+ * semaphore: VUID-vkAcquireNextImageKHR-semaphore-01779. */
+static struct {
+    struct {
+        VkSemaphore semaphore;
+        uint64_t value;
+    } entries[WAITED];
+    uint32_t count;
+    uint64_t seen;
+    uint32_t reuses, pending; /* acquires with a waited semaphore; of them, too early */
+} waited;
+
+static void note_wait(VkSemaphore semaphore, uint64_t value) {
+    uint32_t i = 0;
+    while (i < waited.count && waited.entries[i].semaphore != semaphore) {
+        i++;
+    }
+    if (i < WAITED) {
+        waited.entries[i].semaphore = semaphore;
+        waited.entries[i].value = value;
+        waited.count += i == waited.count;
+    }
+}
 
 /* The loader's function; ISO C has no conversion from void * to one. */
 #define REAL(name) \
@@ -66,6 +95,12 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(VkDevice device, VkSwapchai
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
         return result; /* the semaphore stays unsignalled */
     }
+    for (uint32_t i = 0; i < waited.count; i++) {
+        if (waited.entries[i].semaphore == semaphore) {
+            waited.reuses++;
+            waited.pending += waited.entries[i].value > waited.seen;
+        }
+    }
     const VkResult driver = real(device, swapchain, timeout, semaphore, fence, index);
     return driver == VK_SUCCESS ? result : driver;
 }
@@ -84,7 +119,35 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(VkQueue queue, uint32_t count, con
                                               VkFence fence) {
     REAL(vkQueueSubmit2);
     const VkResult result = take(&forced.submit);
-    return result == VK_SUCCESS ? real(queue, count, submits, fence) : result;
+    if (result != VK_SUCCESS) {
+        return result;
+    }
+    const VkResult driver = real(queue, count, submits, fence);
+    for (uint32_t i = 0; driver == VK_SUCCESS && i < count; i++) {
+        for (uint32_t w = 0; submits[i].signalSemaphoreInfoCount != 0 && w < submits[i].waitSemaphoreInfoCount; w++) {
+            note_wait(submits[i].pWaitSemaphoreInfos[w].semaphore, submits[i].pSignalSemaphoreInfos[0].value);
+        }
+    }
+    return driver;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkWaitSemaphores(VkDevice device, const VkSemaphoreWaitInfo *info, uint64_t timeout) {
+    REAL(vkWaitSemaphores);
+    const VkResult driver = real(device, info, timeout);
+    if (driver == VK_SUCCESS && info->pValues[0] > waited.seen) {
+        waited.seen = info->pValues[0];
+    }
+    return driver;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL vkQueueWaitIdle(VkQueue queue) {
+    REAL(vkQueueWaitIdle);
+    const VkResult driver = real(queue);
+    if (driver == VK_SUCCESS) {
+        waited.count = 0; /* everything has finished */
+    }
+    const VkResult result = take(&forced.idle);
+    return result == VK_SUCCESS ? driver : result;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice device, VkSurfaceKHR surface,
@@ -118,12 +181,20 @@ VKAPI_ATTR VkResult VKAPI_CALL vkCreateXlibSurfaceKHR(VkInstance instance, const
 static pid_t weston;
 static char runtime_dir[] = "/tmp/nayla-present-XXXXXX";
 
+/* SIGKILL ends a stopped process too; -1: started and already ended. */
+static void kill_weston(void) {
+    if (weston > 0) {
+        (void)kill(weston, SIGKILL);
+        (void)waitpid(weston, NULL, 0);
+        weston = -1;
+    }
+}
+
 static void stop_weston(void) {
-    if (weston <= 0) {
+    if (weston == 0) {
         return;
     }
-    (void)kill(weston, SIGKILL); /* ends a stopped process too */
-    (void)waitpid(weston, NULL, 0);
+    kill_weston();
     weston = 0;
     char path[96];
     const char *files[] = {"nayla-present", "nayla-present.lock"};
@@ -179,7 +250,10 @@ typedef struct {
     GpuSurface *surface;
     GpuDevice *device;
     GpuQueue *queue;
-    GpuCommandBuffer *cmd;
+    GpuCommandBuffer *cmd[COMMANDS];
+    uint64_t values[COMMANDS]; /* of each one's unwaited submission, or 0 */
+    uint32_t next;
+    uint64_t last; /* the latest submission */
     GpuSwapchain *swapchain;
     Tracker tracker; /* the swapchain's allocator */
     EngineAllocator allocator;
@@ -199,25 +273,39 @@ static void pump(Rig *rig) {
     }
 }
 
-/* Records nothing, or a clear of `image` between its two transitions, submits
- * and waits. */
-static int submit(Rig *rig, GpuTexture *image) {
-    CHECK_OK(gpu_cmd_begin(rig->cmd));
-    if (image) {
-        const GpuRenderPassDesc pass = {.color_target = image, .clear_color = {0.2f, 0.4f, 0.6f, 1.0f}};
-        CHECK_OK(gpu_cmd_transition_texture(rig->cmd, image, GPU_TEXTURE_STATE_PRESENT,
-                                            GPU_TEXTURE_STATE_RENDER_TARGET));
-        CHECK_OK(gpu_cmd_begin_render_pass(rig->cmd, &pass));
-        CHECK_OK(gpu_cmd_end_render_pass(rig->cmd));
-        CHECK_OK(gpu_cmd_transition_texture(rig->cmd, image, GPU_TEXTURE_STATE_RENDER_TARGET,
-                                            GPU_TEXTURE_STATE_PRESENT));
-    }
-    CHECK_OK(gpu_cmd_end(rig->cmd));
-    uint64_t value = 0;
-    CHECK_OK(gpu_queue_submit(rig->queue, rig->cmd, &value));
+static int wait_for(Rig *rig, uint64_t value) {
     bool reached = false;
     CHECK_OK(gpu_queue_wait(rig->queue, value, 10 * SECOND_NS, &reached));
     CHECK(reached, "the submission did not finish");
+    return 0;
+}
+
+/* Begins the next command buffer, waiting only if it is still in use. */
+static int begin(Rig *rig, GpuCommandBuffer **out) {
+    const uint32_t i = rig->next;
+    CHECK(rig->values[i] == 0 || wait_for(rig, rig->values[i]) == 0, "reuse");
+    rig->values[i] = 0;
+    CHECK_OK(gpu_cmd_begin(rig->cmd[i]));
+    *out = rig->cmd[i];
+    return 0;
+}
+
+/* Records nothing, or a clear of `image` between its two transitions, and
+ * submits without waiting. */
+static int submit(Rig *rig, GpuTexture *image) {
+    GpuCommandBuffer *cmd = NULL;
+    CHECK(begin(rig, &cmd) == 0, "begin");
+    if (image) {
+        const GpuRenderPassDesc pass = {.color_target = image, .clear_color = {0.2f, 0.4f, 0.6f, 1.0f}};
+        CHECK_OK(gpu_cmd_transition_texture(cmd, image, GPU_TEXTURE_STATE_PRESENT, GPU_TEXTURE_STATE_RENDER_TARGET));
+        CHECK_OK(gpu_cmd_begin_render_pass(cmd, &pass));
+        CHECK_OK(gpu_cmd_end_render_pass(cmd));
+        CHECK_OK(gpu_cmd_transition_texture(cmd, image, GPU_TEXTURE_STATE_RENDER_TARGET, GPU_TEXTURE_STATE_PRESENT));
+    }
+    CHECK_OK(gpu_cmd_end(cmd));
+    CHECK_OK(gpu_queue_submit(rig->queue, cmd, &rig->last));
+    rig->values[rig->next] = rig->last;
+    rig->next = (rig->next + 1) % COMMANDS;
     return 0;
 }
 
@@ -356,10 +444,11 @@ static int misuse(Rig *rig) {
 
     gpu_texture_destroy(image);
     CHECK(expect_errors(rig, 1) == 0, "destroying a swapchain image");
-    CHECK_OK(gpu_cmd_begin(rig->cmd));
-    EXPECT(gpu_cmd_transition_texture(rig->cmd, image, GPU_TEXTURE_STATE_PRESENT, GPU_TEXTURE_STATE_COPY_SOURCE),
+    GpuCommandBuffer *cmd = NULL;
+    CHECK(begin(rig, &cmd) == 0, "begin");
+    EXPECT(gpu_cmd_transition_texture(cmd, image, GPU_TEXTURE_STATE_PRESENT, GPU_TEXTURE_STATE_COPY_SOURCE),
            ENGINE_RESULT_INVALID_ARGUMENT);
-    CHECK_OK(gpu_cmd_end(rig->cmd));
+    CHECK_OK(gpu_cmd_end(cmd));
 
     CHECK(submit(rig, image) == 0 && present(rig, GPU_SWAPCHAIN_STATUS_READY) == 0, "the image still works");
     EXPECT(gpu_swapchain_present(rig->swapchain, &status), ENGINE_RESULT_INVALID_STATE);
@@ -379,6 +468,8 @@ static int many_frames(Rig *rig) {
     CHECK(frames(rig, FRAMES / 2) == 0, "first half");
     CHECK(configure(rig, rig->width / 2, rig->height / 2) == 0, "reconfigure");
     CHECK(frames(rig, FRAMES / 2) == 0, "second half");
+    CHECK(waited.reuses > 0 && waited.pending == 0, "%u acquire semaphores reused, %u while pending",
+          (unsigned)waited.reuses, (unsigned)waited.pending);
     CHECK(rig->tracker.allocs == allocs, "a frame allocated");
 
     /* GPU-081: configure and destroy with an image acquired, before and after a
@@ -406,11 +497,12 @@ static int driver_results(Rig *rig) {
 
     /* A failed submission leaves the acquire to the next one. */
     CHECK(acquire(rig, &image) == 0, "acquire");
-    CHECK_OK(gpu_cmd_begin(rig->cmd));
-    CHECK_OK(gpu_cmd_end(rig->cmd));
+    GpuCommandBuffer *cmd = NULL;
+    CHECK(begin(rig, &cmd) == 0, "begin");
+    CHECK_OK(gpu_cmd_end(cmd));
     uint64_t value = 0;
     forced.submit = VK_ERROR_OUT_OF_HOST_MEMORY;
-    EXPECT(gpu_queue_submit(rig->queue, rig->cmd, &value), ENGINE_RESULT_OUT_OF_MEMORY);
+    EXPECT(gpu_queue_submit(rig->queue, cmd, &value), ENGINE_RESULT_OUT_OF_MEMORY);
     EXPECT(gpu_swapchain_present(rig->swapchain, &status), ENGINE_RESULT_INVALID_STATE);
     CHECK(submit(rig, image) == 0, "submit");
     CHECK(present(rig, GPU_SWAPCHAIN_STATUS_READY) == 0 && frames(rig, 3) == 0, "after a failed submission");
@@ -506,9 +598,30 @@ static int surface_records(Rig *rig) {
     return 0;
 }
 
+/* GPU-089: the resize event is thrown away, and the framebuffer size, which
+ * differs from the one last passed, still configures. */
+static int discarded_resize(Rig *rig) {
+    const uint32_t want_width = rig->width * 3 / 4, want_height = rig->height * 3 / 4;
+    XResizeWindow(forced.display, forced.window, want_width, want_height);
+    XSync(forced.display, False);
+    uint32_t width = rig->width, height = rig->height;
+    for (int i = 0; i < 500 && (width != want_width || height != want_height); i++) {
+        pump(rig); /* drops every event */
+        CHECK_OK(platform_window_get_framebuffer_size(rig->window, &width, &height));
+        (void)nanosleep(&(struct timespec){0, 10000000}, NULL);
+    }
+    CHECK(width == want_width && height == want_height, "the framebuffer size stayed %ux%u", width, height);
+    CHECK(configure(rig, width, height) == 0 && frames(rig, 5) == 0, "at the queried size");
+    GpuSwapchainInfo info;
+    CHECK_OK(gpu_swapchain_get_info(rig->swapchain, &info));
+    CHECK(info.width == width && info.height == height, "%ux%u", info.width, info.height);
+    return 0;
+}
+
 /* X11: a real size change, then a window that is not shown. */
 static int x11_window(Rig *rig) {
     CHECK(forced.display != NULL, "the Xlib surface was not seen");
+    CHECK(discarded_resize(rig) == 0, "discarded_resize");
     XResizeWindow(forced.display, forced.window, rig->width / 2, rig->height / 2);
     XSync(forced.display, False);
     GpuSwapchainStatus status = GPU_SWAPCHAIN_STATUS_READY;
@@ -610,27 +723,97 @@ static int surface_loss(Rig *rig) {
     EXPECT(gpu_swapchain_configure(rig->swapchain, rig->width, rig->height), ENGINE_RESULT_NOT_SUPPORTED);
     GpuSwapchainInfo info;
     CHECK_OK(gpu_swapchain_get_info(rig->swapchain, &info));
-    CHECK(submit(rig, NULL) == 0, "the device is not lost");
+    CHECK(submit(rig, NULL) == 0 && wait_for(rig, rig->last) == 0, "the device is not lost");
     return expect_errors(rig, 1);
 }
 
-/* GPU-016, on a fresh surface and device. */
-static int device_loss(Rig *rig, GpuAdapter *adapter) {
+static int open_objects(Rig *rig, GpuAdapter *adapter) {
     CHECK_OK(gpu_surface_create(&rig->surface, rig->instance, engine_default_allocator(), rig->window));
     CHECK_OK(gpu_device_create(&rig->device, adapter, engine_default_allocator()));
-    CHECK(open_swapchain(rig) == 0 && configure(rig, rig->width, rig->height) == 0, "swapchain");
-    gpu_vk_device_set_lost(rig->device, VK_ERROR_DEVICE_LOST);
-    GpuTexture *image = POISON(GpuTexture);
-    GpuSwapchainStatus status = GPU_SWAPCHAIN_STATUS_READY;
-    EXPECT(gpu_swapchain_acquire(rig->swapchain, &image, &status), ENGINE_RESULT_NOT_SUPPORTED);
-    CHECK(image == NULL && status == GPU_SWAPCHAIN_STATUS_NONE, "outs not reset");
-    EXPECT(gpu_swapchain_configure(rig->swapchain, rig->width, rig->height), ENGINE_RESULT_NOT_SUPPORTED);
-    GpuSwapchainInfo info;
-    CHECK_OK(gpu_swapchain_get_info(rig->swapchain, &info));
+    rig->queue = gpu_device_get_queue(rig->device);
+    for (uint32_t i = 0; i < COMMANDS; i++) {
+        CHECK_OK(gpu_command_buffer_create(&rig->cmd[i], rig->device, engine_default_allocator()));
+        rig->values[i] = 0;
+    }
+    rig->next = 0;
+    memset(&waited, 0, sizeof waited); /* a new device's values start again */
+    return 0;
+}
+
+static int close_objects(Rig *rig) {
     gpu_swapchain_destroy(rig->swapchain);
+    CHECK(rig->tracker.live_count == 0 && rig->tracker.foreign_frees == 0, "the swapchain leaks");
+    for (uint32_t i = 0; i < COMMANDS; i++) {
+        bool reached = false;
+        /* On a lost device there is nothing to wait for. */
+        (void)!gpu_queue_wait(rig->queue, rig->values[i], 10 * SECOND_NS, &reached);
+        gpu_command_buffer_destroy(rig->cmd[i]);
+    }
     gpu_device_destroy(rig->device);
     gpu_surface_destroy(rig->surface);
-    CHECK(rig->tracker.live_count == 0, "a lost device's swapchain leaks");
+    return 0;
+}
+
+typedef enum {
+    DEVICE_LOST_BEFORE_PRESENT,
+    SURFACE_LOST_BEFORE_PRESENT,
+    DEVICE_LOST_IN_CONFIGURE,
+} Loss;
+
+/* GPU-011, GPU-016, GPU-072, GPU-085, each on fresh objects. */
+static int loss(Rig *rig, GpuAdapter *adapter, Loss kind) {
+    CHECK(open_objects(rig, adapter) == 0, "objects");
+    CHECK(open_swapchain(rig) == 0 && configure(rig, rig->width, rig->height) == 0, "swapchain");
+    GpuTexture *image = NULL;
+    CHECK(acquire(rig, &image) == 0, "acquire");
+    GpuSwapchainStatus status = GPU_SWAPCHAIN_STATUS_READY;
+    if (kind == DEVICE_LOST_IN_CONFIGURE) {
+        forced.idle = VK_ERROR_DEVICE_LOST; /* found by the drain */
+        EXPECT(gpu_swapchain_configure(rig->swapchain, rig->width, rig->height), ENGINE_RESULT_NOT_SUPPORTED);
+        GpuSwapchainInfo info;
+        EXPECT(gpu_swapchain_get_info(rig->swapchain, &info), ENGINE_RESULT_INVALID_STATE);
+    } else {
+        CHECK(submit(rig, image) == 0 && wait_for(rig, rig->last) == 0, "submit");
+        if (kind == DEVICE_LOST_BEFORE_PRESENT) {
+            gpu_vk_device_set_lost(rig->device, VK_ERROR_DEVICE_LOST);
+        } else {
+            rig->surface->lost = true;
+        }
+        EXPECT(gpu_swapchain_present(rig->swapchain, &status), ENGINE_RESULT_NOT_SUPPORTED);
+        CHECK(status == GPU_SWAPCHAIN_STATUS_NONE, "status not reset");
+        EXPECT(gpu_swapchain_present(rig->swapchain, &status), ENGINE_RESULT_INVALID_STATE);
+        image = POISON(GpuTexture);
+        status = GPU_SWAPCHAIN_STATUS_READY;
+        EXPECT(gpu_swapchain_acquire(rig->swapchain, &image, &status), ENGINE_RESULT_NOT_SUPPORTED);
+        CHECK(image == NULL && status == GPU_SWAPCHAIN_STATUS_NONE, "outs not reset");
+        EXPECT(gpu_swapchain_configure(rig->swapchain, rig->width, rig->height), ENGINE_RESULT_NOT_SUPPORTED);
+        GpuSwapchainInfo info;
+        CHECK_OK(gpu_swapchain_get_info(rig->swapchain, &info));
+    }
+    CHECK(close_objects(rig) == 0, "close");
+    return expect_errors(rig, kind == SURFACE_LOST_BEFORE_PRESENT ? 0 : 1);
+}
+
+/* GPU-072: the connection breaks under a swapchain with a frame callback
+ * outstanding. Last: nothing on this window works afterwards. */
+static int connection_loss(Rig *rig, GpuAdapter *adapter) {
+    CHECK(open_objects(rig, adapter) == 0, "objects");
+    CHECK(open_swapchain(rig) == 0 && configure(rig, rig->width, rig->height) == 0, "swapchain");
+    CHECK(frames(rig, 3) == 0, "frames");
+    CHECK(expect_errors(rig, 0) == 0, "before the loss");
+    kill_weston();
+    for (int i = 0; i < 2; i++) {
+        GpuTexture *image = POISON(GpuTexture);
+        GpuSwapchainStatus status = GPU_SWAPCHAIN_STATUS_READY;
+        const uint64_t start = now_ns();
+        EXPECT(gpu_swapchain_acquire(rig->swapchain, &image, &status), ENGINE_RESULT_NOT_SUPPORTED);
+        CHECK(now_ns() - start < ACQUIRE_LIMIT_NS, "acquire took too long");
+        CHECK(image == NULL && status == GPU_SWAPCHAIN_STATUS_NONE, "outs not reset");
+    }
+    EXPECT(gpu_swapchain_configure(rig->swapchain, rig->width, rig->height), ENGINE_RESULT_NOT_SUPPORTED);
+    CHECK(submit(rig, NULL) == 0 && wait_for(rig, rig->last) == 0, "offscreen work still runs");
+    CHECK(close_objects(rig) == 0, "close");
+    printf("wayland connection loss: checked\n");
     return expect_errors(rig, 1);
 }
 
@@ -652,9 +835,9 @@ static int run(Rig *rig) {
         adapter = usable ? gpu_instance_get_adapter(rig->instance, i) : NULL;
     }
     CHECK(adapter != NULL, "no adapter makes a device");
-    CHECK_OK(gpu_device_create(&rig->device, adapter, engine_default_allocator()));
-    rig->queue = gpu_device_get_queue(rig->device);
-    CHECK_OK(gpu_command_buffer_create(&rig->cmd, rig->device, engine_default_allocator()));
+    /* The surface made above only named the window system. */
+    gpu_surface_destroy(rig->surface);
+    CHECK(open_objects(rig, adapter) == 0, "objects");
     CHECK_OK(platform_window_get_framebuffer_size(rig->window, &rig->width, &rig->height));
     CHECK(rig->width >= 2 && rig->height >= 2, "the window has no size");
 
@@ -672,13 +855,13 @@ static int run(Rig *rig) {
     }
     CHECK(surface_loss(rig) == 0, "surface_loss");
 
-    gpu_swapchain_destroy(rig->swapchain);
-    CHECK(rig->tracker.live_count == 0 && rig->tracker.foreign_frees == 0, "the swapchain leaks");
-    gpu_command_buffer_destroy(rig->cmd);
-    gpu_device_destroy(rig->device);
-    gpu_surface_destroy(rig->surface);
+    CHECK(close_objects(rig) == 0, "close");
     CHECK(expect_errors(rig, 0) == 0, "teardown");
-    return device_loss(rig, adapter);
+    for (Loss kind = DEVICE_LOST_BEFORE_PRESENT; kind <= DEVICE_LOST_IN_CONFIGURE; kind++) {
+        CHECK(loss(rig, adapter, kind) == 0, "loss %d", (int)kind);
+    }
+    CHECK(!wayland || connection_loss(rig, adapter) == 0, "connection_loss");
+    return 0;
 }
 
 int main(void) {
@@ -715,8 +898,13 @@ int main(void) {
          * in order is what the passing run does. */
         if (status == GPU_TEST_PASS) {
             gpu_instance_destroy(rig.instance);
+            /* Judged before the platform, which may log about the connection
+             * this test broke. */
+            status = gpu_test_verdict(&log, status);
             platform_window_destroy(rig.window);
             platform_shutdown(rig.platform);
+            stop_weston();
+            return status;
         }
     } else {
         fprintf(stderr, "✗ FAIL: platform_window_create\n");

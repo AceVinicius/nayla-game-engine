@@ -61,6 +61,13 @@ static int defined_extent(void) {
     VkSurfaceCapabilitiesKHR caps = surface();
     caps.currentExtent = (VkExtent2D){300, 200};
     CHECK(extent_is(caps, 640, 480, 300, 200) == 0, "the surface's size wins");
+    const VkExtent2D refused[] = {{UINT32_MAX, 5}, {5, UINT32_MAX}, {3, 200}, {300, 3}, {4097, 200}, {300, 2049}};
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; i++) {
+        caps.currentExtent = refused[i];
+        GpuVkSwapchainChoice choice = poisoned();
+        CHECK(!gpu_vk_swapchain_choose(&caps, 640, 480, &choice), "current %ux%u accepted", refused[i].width,
+              refused[i].height);
+    }
     return 0;
 }
 

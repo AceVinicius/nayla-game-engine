@@ -1,5 +1,7 @@
 /* Swapchain, acquire and present (GPU-080 .. GPU-089). */
 
+#define _POSIX_C_SOURCE 200809L /* clock_gettime */
+
 #include <string.h>
 #include <time.h>
 
@@ -14,13 +16,19 @@
 /* GPU-084: everything an acquire waits for shares this. */
 #define ACQUIRE_BOUND_NS 1000000000u
 
+/* Monotonic where the C library has it, so that a clock change moves no
+ * deadline. */
 static uint64_t now_ns(void) {
     struct timespec now = {0};
+#ifdef CLOCK_MONOTONIC
+    (void)clock_gettime(CLOCK_MONOTONIC, &now); /* cannot fail for this clock */
+#else
     (void)timespec_get(&now, TIME_UTC);
+#endif
     return (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
 }
 
-/* A clock set back cannot lengthen a wait beyond the bound. */
+/* Never more than the bound, whichever clock this is. */
 static uint64_t remaining_ns(uint64_t deadline) {
     const uint64_t now = now_ns();
     if (now >= deadline) {
@@ -68,9 +76,10 @@ static void release_all(GpuSwapchain *swapchain) {
 
 /* Before the swapchain or its semaphores are destroyed (GPU-081, section 13):
  * one empty submission waits on whatever still holds a signal, so that nothing
- * is waited on twice, and then the queue is idled. Idling is the only wait for
- * presentation's own use of the semaphores that core WSI offers; proving it
- * needs VK_EXT_swapchain_maintenance1 (gpu.md section 16 item 4,
+ * is waited on twice, and then the queue is idled. Idling does not prove that
+ * presentation has finished with a semaphore; core WSI offers no such proof,
+ * and this is only the common practice. VK_EXT_swapchain_maintenance1 would
+ * give one (gpu.md section 16 item 4,
  * https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html). On
  * failure the facts are unchanged, so a later call drains again. */
 static EngineResult settle(GpuSwapchain *swapchain) {
@@ -224,12 +233,20 @@ static EngineResult build_swapchain(GpuSwapchain *swapchain, uint32_t width, uin
     return build_images(swapchain);
 }
 
-/* Flushes the queued driver messages of both parents (GPU-012). */
+/* Flushes the instance's queued driver messages (GPU-012). */
 static void flush(const GpuSwapchain *swapchain) {
     gpu_vk_device_flush_messages(swapchain->device);
 }
 
-static bool is_lost(const GpuSwapchain *swapchain) {
+/* GPU-016, GPU-072: both losses are sticky. A broken Wayland connection is
+ * found here, as the driver may not report it. */
+static bool is_lost(GpuSwapchain *swapchain) {
+#ifdef NAYLA_GPU_VK_LINUX_SURFACES
+    GpuSurface *surface = swapchain->surface;
+    if (is_wayland(swapchain) && !surface->lost && gpu_vk_wayland_pacing_broken(&surface->pacing)) {
+        (void)gpu_vk_surface_failure(swapchain->device, surface, "the Wayland connection", VK_ERROR_SURFACE_LOST_KHR);
+    }
+#endif
     return swapchain->device->lost || swapchain->surface->lost;
 }
 
@@ -313,6 +330,9 @@ EngineResult gpu_swapchain_configure(GpuSwapchain *swapchain, uint32_t width, ui
     }
     swapchain->configured = false;
     EngineResult result = settle(swapchain);
+    if (result == ENGINE_RESULT_SUCCESS && swapchain->device->lost) {
+        result = ENGINE_RESULT_NOT_SUPPORTED; /* found by the drain (GPU-016) */
+    }
     if (result == ENGINE_RESULT_SUCCESS) {
         drop_pacing(swapchain);
         result = build_swapchain(swapchain, width, height);
@@ -352,9 +372,8 @@ static EngineResult acquire_image(GpuSwapchain *swapchain, GpuTexture **out, Gpu
 #ifdef NAYLA_GPU_VK_LINUX_SURFACES
     GpuVkWaylandPacing *pacing = &swapchain->surface->pacing;
     if (is_wayland(swapchain) && !gpu_vk_wayland_pacing_wait(pacing, ACQUIRE_BOUND_NS)) {
-        if (gpu_vk_wayland_pacing_broken(pacing)) { /* GPU-072 */
-            return gpu_vk_surface_failure(device, swapchain->surface, "the Wayland connection",
-                                          VK_ERROR_SURFACE_LOST_KHR);
+        if (is_lost(swapchain)) {
+            return ENGINE_RESULT_NOT_SUPPORTED;
         }
         *status = GPU_SWAPCHAIN_STATUS_SKIPPED;
         return ENGINE_RESULT_SUCCESS;
@@ -505,6 +524,8 @@ EngineResult gpu_swapchain_present(GpuSwapchain *swapchain, GpuSwapchainStatus *
         return ENGINE_RESULT_INVALID_STATE;
     }
     if (is_lost(swapchain)) {
+        swapchain->acquired = NULL; /* GPU-085 */
+        flush(swapchain);
         return ENGINE_RESULT_NOT_SUPPORTED;
     }
     const EngineResult result = present_image(swapchain, out_status);

@@ -23,6 +23,9 @@ bool gpu_vk_swapchain_choose(const VkSurfaceCapabilitiesKHR *capabilities, uint3
     const VkExtent2D min = capabilities->minImageExtent, max = capabilities->maxImageExtent;
     /* The special value: the swapchain decides the window's size (Wayland). */
     const bool undefined = current.width == UINT32_MAX && current.height == UINT32_MAX;
+    if ((current.width == UINT32_MAX) != (current.height == UINT32_MAX)) {
+        return false; /* the special value is both axes or neither */
+    }
     VkExtent2D extent = current;
     if (max.width == 0 || max.height == 0 || (!undefined && (current.width == 0 || current.height == 0))) {
         extent = (VkExtent2D){0, 0};
@@ -34,6 +37,9 @@ bool gpu_vk_swapchain_choose(const VkSurfaceCapabilitiesKHR *capabilities, uint3
         if (extent.width == 0 || extent.height == 0) {
             return false;
         }
+    } else if (current.width < min.width || current.width > max.width || current.height < min.height ||
+               current.height > max.height) {
+        return false;
     }
 
     const uint32_t least = capabilities->minImageCount, most = capabilities->maxImageCount; /* 0: no limit */
