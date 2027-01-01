@@ -1,7 +1,7 @@
 /* The Vulkan backend's surface objects (GPU-070, GPU-071, GPU-088). Internal to
  * the backend; its tests use them too. No OS type appears here: OS headers stay
- * in surface_x11.c and surface_wayland.c (ADR-010), which take and return the
- * window system's objects as void pointers. */
+ * in the surface_<type> files (ADR-010), which take the window system's objects
+ * as void pointers. */
 #ifndef NAYLA_GPU_VULKAN_SURFACE_H
 #define NAYLA_GPU_VULKAN_SURFACE_H
 
@@ -12,14 +12,13 @@
 
 #include "src/gpu/api.h"
 
-/* Named here because the headers that define the names include OS headers. */
-#define GPU_VK_XLIB_SURFACE_EXTENSION "VK_KHR_xlib_surface"
-#define GPU_VK_WAYLAND_SURFACE_EXTENSION "VK_KHR_wayland_surface"
-
 typedef enum {
     GPU_VK_SURFACE_X11,
-    GPU_VK_SURFACE_WAYLAND
+    GPU_VK_SURFACE_WAYLAND,
+    GPU_VK_SURFACE_TYPE_COUNT
 } GpuVkSurfaceType;
+
+typedef struct GpuVkSurfaceSystem GpuVkSurfaceSystem;
 
 /* GPU-088: frame callbacks of one wl_surface on a private event queue. All zero
  * for another surface type. */
@@ -31,6 +30,22 @@ typedef struct {
     bool broken;    /* a wait found the connection unusable */
 } GpuVkWaylandPacing;
 
+/* GPU-070: all that shared code knows of one window system. Its surface_<type>
+ * file defines one as gpu_vk_surface_<type>, and CMakeLists.txt names the types
+ * that are built. */
+struct GpuVkSurfaceSystem {
+    GpuVkSurfaceType type;
+    int32_t window_type;   /* the PlatformNativeWindowType it serves */
+    const char *extension; /* the instance extension it needs */
+    const char *name;      /* as logged */
+    /* Takes the record's fields; each system reads the ones it has. */
+    VkResult (*create)(VkInstance instance, void *display, void *window, uint64_t window_id, VkSurfaceKHR *out);
+    /* What the surface holds beside `vk`; both NULL if nothing. attach false:
+     * no memory, and nothing is left to detach. */
+    bool (*attach)(GpuSurface *surface, void *display, void *window);
+    void (*detach)(GpuSurface *surface);
+};
+
 struct GpuSurface {
     GpuSurface *self; /* mutable, for the calls that take it as const */
     GpuSurface *next; /* the instance's live surfaces */
@@ -39,6 +54,7 @@ struct GpuSurface {
     const PlatformWindow *window; /* borrowed; only compared (GPU-070) */
     VkSurfaceKHR vk;
     GpuVkSurfaceType type;
+    const GpuVkSurfaceSystem *system; /* of `type` */
     bool lost; /* GPU-072: sticky, logged when set */
     GpuVkWaylandPacing pacing;
     GpuSwapchain *swapchain; /* the live one, or NULL (GPU-080) */
@@ -46,10 +62,6 @@ struct GpuSurface {
 
 /* GPU-011, GPU-016, GPU-072: a failed call that names the surface. */
 EngineResult gpu_vk_surface_failure(GpuDevice *device, GpuSurface *surface, const char *what, VkResult driver);
-
-/* Defined on Linux only. */
-VkResult gpu_vk_x11_surface_create(VkInstance instance, void *display, uint64_t window_id, VkSurfaceKHR *out);
-VkResult gpu_vk_wayland_surface_create(VkInstance instance, void *display, void *surface, VkSurfaceKHR *out);
 
 /* `pacing` must stay at one address until destroy. False: no memory, and
  * nothing is left to destroy. */
