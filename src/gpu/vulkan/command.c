@@ -7,6 +7,7 @@
 #include "src/gpu/vulkan/device.h"
 #include "src/gpu/vulkan/pipeline.h"
 #include "src/gpu/vulkan/resource.h"
+#include "src/gpu/vulkan/swapchain.h"
 
 /* How an image is used on one side of a barrier. */
 typedef struct {
@@ -27,6 +28,13 @@ static const ImageUse FIRST_USE = {
     VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
     VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
     VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+
+/* A swapchain image in and out of PRESENT. All stages, to chain with the wait on
+ * the acquire semaphore; out of PRESENT the contents are undefined (GPU-046). */
+static const ImageUse FROM_PRESENT = {
+    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_NONE, VK_IMAGE_LAYOUT_UNDEFINED};
+static const ImageUse TO_PRESENT = {
+    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_NONE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR};
 
 static void image_barrier(VkCommandBuffer commands, VkImage image, const ImageUse *before, const ImageUse *after) {
     const VkImageMemoryBarrier2 barrier = {
@@ -208,8 +216,11 @@ EngineResult gpu_cmd_end(GpuCommandBuffer *cmd) {
 }
 
 /* The use of a state for this texture, or NULL: PRESENT is only for swapchain
- * images, of which there are none yet (GPU-047). */
-static const ImageUse *state_use(const GpuTexture *texture, GpuTextureState state) {
+ * images (GPU-047). */
+static const ImageUse *state_use(const GpuTexture *texture, GpuTextureState state, const ImageUse *present) {
+    if (state == GPU_TEXTURE_STATE_PRESENT && texture->swapchain_image) {
+        return present;
+    }
     if (state == GPU_TEXTURE_STATE_RENDER_TARGET) {
         return &RENDER_TARGET_USE;
     }
@@ -226,8 +237,8 @@ EngineResult gpu_cmd_transition_texture(GpuCommandBuffer *cmd, GpuTexture *textu
     if (!cmd || !texture || texture->device != cmd->device || before == after) {
         return ENGINE_RESULT_INVALID_ARGUMENT;
     }
-    const ImageUse *from = state_use(texture, before);
-    const ImageUse *to = state_use(texture, after);
+    const ImageUse *from = state_use(texture, before, &FROM_PRESENT);
+    const ImageUse *to = state_use(texture, after, &TO_PRESENT);
     if (!from || !to) {
         return ENGINE_RESULT_INVALID_ARGUMENT;
     }
@@ -427,6 +438,12 @@ static VkResult record_prologue(const GpuCommandBuffer *cmd) {
     for (const GpuTexture *texture = cmd->device->new_textures; texture; texture = texture->next_new) {
         image_barrier(cmd->prologue, texture->vk, &NEW_USE, &FIRST_USE);
     }
+    /* GPU-084: presentable even if the caller never touches it. */
+    for (const GpuSwapchain *swapchain = cmd->device->swapchains; swapchain; swapchain = swapchain->next) {
+        if (swapchain->acquired && swapchain->acquired->fresh) {
+            image_barrier(cmd->prologue, swapchain->acquired->texture.vk, &FROM_PRESENT, &TO_PRESENT);
+        }
+    }
     return vkEndCommandBuffer(cmd->prologue);
 }
 
@@ -445,7 +462,20 @@ EngineResult gpu_queue_submit(GpuQueue *queue, GpuCommandBuffer *cmd, uint64_t *
     GpuDevice *device = queue->device;
     VkCommandBufferSubmitInfo buffers[2];
     uint32_t count = 0;
-    if (device->new_textures) {
+    /* Section 13: the first submission after an acquire waits on it. */
+    VkSemaphoreSubmitInfo waits[GPU_VK_MAX_SWAPCHAINS];
+    uint32_t wait_count = 0;
+    bool fresh = false;
+    for (const GpuSwapchain *swapchain = device->swapchains; swapchain; swapchain = swapchain->next) {
+        if (swapchain->acquired && swapchain->wait_pending) {
+            waits[wait_count++] =
+                (VkSemaphoreSubmitInfo){.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
+                                        .semaphore = swapchain->acquire[swapchain->slot],
+                                        .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+        }
+        fresh |= swapchain->acquired && swapchain->acquired->fresh;
+    }
+    if (device->new_textures || fresh) {
         const VkResult driver = record_prologue(cmd);
         if (driver != VK_SUCCESS) {
             result = gpu_vk_device_fail(device, "recording the first transitions", driver);
@@ -463,6 +493,8 @@ EngineResult gpu_queue_submit(GpuQueue *queue, GpuCommandBuffer *cmd, uint64_t *
                                           .value = queue->last_value + 1,
                                           .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
     const VkSubmitInfo2 submit = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2,
+                                  .waitSemaphoreInfoCount = wait_count,
+                                  .pWaitSemaphoreInfos = waits,
                                   .commandBufferInfoCount = count,
                                   .pCommandBufferInfos = buffers,
                                   .signalSemaphoreInfoCount = 1,
@@ -473,6 +505,17 @@ EngineResult gpu_queue_submit(GpuQueue *queue, GpuCommandBuffer *cmd, uint64_t *
             texture->first_use = signal.value;
         }
         device->new_textures = NULL;
+        for (GpuSwapchain *swapchain = device->swapchains; swapchain; swapchain = swapchain->next) {
+            if (!swapchain->acquired) {
+                continue;
+            }
+            if (swapchain->wait_pending) {
+                swapchain->waited[swapchain->slot] = signal.value;
+                swapchain->wait_pending = false;
+            }
+            swapchain->acquired->fresh = false;
+            swapchain->submitted = true;
+        }
         queue->last_value = signal.value;
         cmd->value = signal.value;
         cmd->state = GPU_VK_COMMANDS_SUBMITTED;

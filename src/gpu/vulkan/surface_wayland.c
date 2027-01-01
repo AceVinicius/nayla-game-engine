@@ -140,3 +140,7 @@ bool gpu_vk_wayland_pacing_wait(GpuVkWaylandPacing *pacing, uint64_t timeout_ns)
     }
     return !pacing->callback;
 }
+
+bool gpu_vk_wayland_pacing_broken(const GpuVkWaylandPacing *pacing) {
+    return wl_display_get_error(pacing->display) != 0;
+}
