@@ -432,7 +432,6 @@ static int creation(Rig *rig) {
     return expect_errors(rig, 0);
 }
 
-/* GPU-084, GPU-085, GPU-047. */
 /* GPU-080: one more swapchain than the device holds is refused before anything
  * is allocated. The rig's own is one of them; a window has one surface, so each
  * of the others needs its own window. */
@@ -474,6 +473,7 @@ static int swapchain_limit(Rig *rig) {
     return expect_errors(rig, 0);
 }
 
+/* GPU-084, GPU-085, GPU-047. */
 static int misuse(Rig *rig) {
     GpuSwapchainStatus status = GPU_SWAPCHAIN_STATUS_READY;
     EXPECT(gpu_swapchain_present(rig->swapchain, &status), ENGINE_RESULT_INVALID_STATE);
@@ -583,6 +583,13 @@ static int driver_results(Rig *rig) {
     EXPECT(gpu_swapchain_get_info(rig->swapchain, &info), ENGINE_RESULT_INVALID_STATE);
     CHECK(configure(rig, rig->width, rig->height) == 0 && frames(rig, 3) == 0, "after a failed drain");
     CHECK(expect_errors(rig, 1) == 0, "failed drain in configure");
+
+    /* The same when only the idle fails, after the drain's submission. */
+    CHECK(acquire(rig, &image) == 0, "acquire");
+    forced.idle = VK_ERROR_OUT_OF_HOST_MEMORY;
+    EXPECT(gpu_swapchain_configure(rig->swapchain, rig->width, rig->height), ENGINE_RESULT_OUT_OF_MEMORY);
+    CHECK(configure(rig, rig->width, rig->height) == 0 && frames(rig, 3) == 0, "after a failed idle");
+    CHECK(expect_errors(rig, 1) == 0, "failed idle in configure");
 
     /* As does destroy: it leaves the swapchain whole and logs the leak. The
      * second call is this test's own cleanup. */
@@ -850,6 +857,9 @@ static int connection_loss(Rig *rig, GpuAdapter *adapter) {
     CHECK(frames(rig, 3) == 0, "frames");
     CHECK(expect_errors(rig, 0) == 0, "before the loss");
     kill_weston();
+    /* An unsent request, so that a flush meets the dead peer: EPIPE, which
+     * leaves the display's error unset. */
+    CHECK(gpu_vk_wayland_pacing_request(&rig->surface->pacing), "request");
     for (int i = 0; i < 2; i++) {
         GpuTexture *image = POISON(GpuTexture);
         GpuSwapchainStatus status = GPU_SWAPCHAIN_STATUS_READY;
