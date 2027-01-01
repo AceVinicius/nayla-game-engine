@@ -1,7 +1,6 @@
 /* The swapchain entry points: no SDK and no OS header. Without a device or a
  * swapchain every function follows its NULL rule (GPU-014, GPU-015).
- * engine_gpu_none (ADR-013 Decision 3, GPU-026) has this file;
- * engine_gpu_vulkan shares it while these are stubs. */
+ * engine_gpu_none (ADR-013 Decision 3, GPU-026) has this file. */
 
 #include "src/gpu/args.h"
 

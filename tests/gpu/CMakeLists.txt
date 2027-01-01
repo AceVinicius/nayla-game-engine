@@ -68,6 +68,16 @@ if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
     # desktop session, as for the window tests of tests/platform/.
     set_tests_properties(contract/gpu_surface PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
       RESOURCE_LOCK window_session)
+
+    # Clear and present on that window; on Wayland it starts its own Weston.
+    # TIMEOUT: an acquire that never returns fails.
+    add_executable(test_gpu_present vulkan_present.c)
+    nayla_target_warnings(test_gpu_present)
+    target_link_libraries(test_gpu_present PRIVATE engine_gpu engine_platform Vulkan::Vulkan
+      PkgConfig::NAYLA_GPU_VK_WSI ${CMAKE_DL_LIBS})
+    add_test(NAME contract/gpu_present COMMAND test_gpu_present)
+    set_tests_properties(contract/gpu_present PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120
+      RESOURCE_LOCK window_session)
   endif()
 
   # No driver is a failure, and a skip only when declared. The declaration here

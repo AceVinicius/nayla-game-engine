@@ -32,6 +32,7 @@ struct GpuTexture {
     GpuTextureDesc desc;
     GpuTexture *next_new; /* in the device's new_textures until a submission */
     uint64_t first_use;   /* value of that submission; 0: none yet */
+    bool swapchain_image; /* embedded in a swapchain, which owns everything (GPU-084) */
 };
 
 #endif

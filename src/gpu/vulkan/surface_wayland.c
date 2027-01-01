@@ -50,6 +50,7 @@ bool gpu_vk_wayland_pacing_init(GpuVkWaylandPacing *pacing, void *display, void 
     pacing->queue = queue;
     pacing->wrapper = wrapper;
     pacing->callback = NULL;
+    pacing->broken = false;
     return true;
 }
 
@@ -102,6 +103,7 @@ bool gpu_vk_wayland_pacing_wait(GpuVkWaylandPacing *pacing, uint64_t timeout_ns)
     while (pacing->callback) {
         while (wl_display_prepare_read_queue(display, queue) != 0) {
             if (wl_display_dispatch_queue_pending(display, queue) < 0) {
+                pacing->broken = true;
                 return false;
             }
         }
@@ -112,6 +114,8 @@ bool gpu_vk_wayland_pacing_wait(GpuVkWaylandPacing *pacing, uint64_t timeout_ns)
         short events = POLLIN;
         if (wl_display_flush(display) < 0) {
             if (errno != EAGAIN && errno != EINTR) {
+                /* EPIPE does not set the display error, so it is kept here. */
+                pacing->broken = true;
                 wl_display_cancel_read(display);
                 return false;
             }
@@ -124,12 +128,14 @@ bool gpu_vk_wayland_pacing_wait(GpuVkWaylandPacing *pacing, uint64_t timeout_ns)
         const int error = errno;
         if (ready > 0 && (entry.revents & POLLIN)) {
             if (wl_display_read_events(display) < 0) {
+                pacing->broken = true;
                 return false;
             }
         } else {
             wl_display_cancel_read(display);
             if ((ready < 0 && error != EINTR && error != EAGAIN) ||
                 (ready > 0 && (entry.revents & (POLLERR | POLLHUP | POLLNVAL)))) {
+                pacing->broken = true;
                 return false;
             }
         }
@@ -139,4 +145,14 @@ bool gpu_vk_wayland_pacing_wait(GpuVkWaylandPacing *pacing, uint64_t timeout_ns)
         }
     }
     return !pacing->callback;
+}
+
+bool gpu_vk_wayland_pacing_broken(const GpuVkWaylandPacing *pacing) {
+    if (pacing->broken || wl_display_get_error(pacing->display) != 0) {
+        return true;
+    }
+    /* A peer that has gone is seen here even if nothing has read or written
+     * since. */
+    struct pollfd entry = {.fd = wl_display_get_fd(pacing->display), .events = 0, .revents = 0};
+    return poll(&entry, 1, 0) > 0 && (entry.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0;
 }

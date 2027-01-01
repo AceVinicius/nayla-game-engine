@@ -28,6 +28,7 @@ typedef struct {
     void *queue;    /* ours */
     void *wrapper;  /* of the window's wl_surface, so callbacks join `queue` */
     void *callback; /* the outstanding frame callback, or NULL */
+    bool broken;    /* a wait found the connection unusable */
 } GpuVkWaylandPacing;
 
 struct GpuSurface {
@@ -38,9 +39,13 @@ struct GpuSurface {
     const PlatformWindow *window; /* borrowed; only compared (GPU-070) */
     VkSurfaceKHR vk;
     GpuVkSurfaceType type;
-    bool lost_logged; /* GPU-072 */
+    bool lost; /* GPU-072: sticky, logged when set */
     GpuVkWaylandPacing pacing;
+    GpuSwapchain *swapchain; /* the live one, or NULL (GPU-080) */
 };
+
+/* GPU-011, GPU-016, GPU-072: a failed call that names the surface. */
+EngineResult gpu_vk_surface_failure(GpuDevice *device, GpuSurface *surface, const char *what, VkResult driver);
 
 /* Defined on Linux only. */
 VkResult gpu_vk_x11_surface_create(VkInstance instance, void *display, uint64_t window_id, VkSurfaceKHR *out);
@@ -59,5 +64,7 @@ bool gpu_vk_wayland_pacing_request(GpuVkWaylandPacing *pacing);
  * stays outstanding. Only the private queue is dispatched. */
 bool gpu_vk_wayland_pacing_wait(GpuVkWaylandPacing *pacing, uint64_t timeout_ns);
 void gpu_vk_wayland_pacing_drop(GpuVkWaylandPacing *pacing);
+/* Whether the display connection has failed (GPU-072). */
+bool gpu_vk_wayland_pacing_broken(const GpuVkWaylandPacing *pacing);
 
 #endif
