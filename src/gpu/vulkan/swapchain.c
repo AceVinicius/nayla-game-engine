@@ -80,8 +80,10 @@ static void release_all(GpuSwapchain *swapchain) {
  * presentation has finished with a semaphore; core WSI offers no such proof,
  * and this is only the common practice. VK_EXT_swapchain_maintenance1 would
  * give one (gpu.md section 16 item 4,
- * https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html). On
- * failure the facts are unchanged, so a later call drains again. */
+ * https://docs.vulkan.org/guide/latest/swapchain_semaphore_reuse.html). A
+ * failed submission changes no fact. If only the idle fails, the submission has
+ * already taken the signals and their facts are cleared; the image stays
+ * acquired, and a later call only idles. */
 static EngineResult settle(GpuSwapchain *swapchain) {
     GpuDevice *device = swapchain->device;
     if (device->lost) {

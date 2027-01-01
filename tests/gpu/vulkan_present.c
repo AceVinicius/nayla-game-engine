@@ -433,6 +433,47 @@ static int creation(Rig *rig) {
 }
 
 /* GPU-084, GPU-085, GPU-047. */
+/* GPU-080: one more swapchain than the device holds is refused before anything
+ * is allocated. The rig's own is one of them; a window has one surface, so each
+ * of the others needs its own window. */
+static int swapchain_limit(Rig *rig) {
+    /* The other surfaces replace what the Xlib override remembers. */
+    Display *const display = forced.display;
+    const Window window = forced.window;
+    const PlatformWindowDesc desc = {.title = "gpu_present limit", .width = 64, .height = 64};
+    PlatformWindow *windows[GPU_VK_MAX_SWAPCHAINS];
+    GpuSurface *surfaces[GPU_VK_MAX_SWAPCHAINS];
+    GpuSwapchain *swapchains[GPU_VK_MAX_SWAPCHAINS];
+    const uint32_t last = GPU_VK_MAX_SWAPCHAINS - 1;
+    for (uint32_t i = 0; i <= last; i++) {
+        CHECK_OK(platform_window_create(&windows[i], rig->platform, engine_default_allocator(), &desc));
+        CHECK_OK(gpu_surface_create(&surfaces[i], rig->instance, engine_default_allocator(), windows[i]));
+    }
+    for (uint32_t i = 0; i < last; i++) {
+        CHECK_OK(gpu_swapchain_create(&swapchains[i], rig->device, engine_default_allocator(), surfaces[i]));
+    }
+
+    const uint32_t allocs = rig->tracker.allocs;
+    GpuSwapchain *refused = POISON(GpuSwapchain);
+    EXPECT(gpu_swapchain_create(&refused, rig->device, &rig->allocator, surfaces[last]),
+           ENGINE_RESULT_NOT_SUPPORTED);
+    CHECK(refused == NULL && rig->tracker.allocs == allocs, "beyond the limit: out or allocation");
+    gpu_swapchain_destroy(swapchains[0]);
+    CHECK_OK(gpu_swapchain_create(&swapchains[last], rig->device, engine_default_allocator(), surfaces[last]));
+
+    for (uint32_t i = 0; i <= last; i++) {
+        if (i != 0) {
+            gpu_swapchain_destroy(swapchains[i]);
+        }
+        gpu_surface_destroy(surfaces[i]);
+        platform_window_destroy(windows[i]);
+    }
+    pump(rig);
+    forced.display = display;
+    forced.window = window;
+    return expect_errors(rig, 0);
+}
+
 static int misuse(Rig *rig) {
     GpuSwapchainStatus status = GPU_SWAPCHAIN_STATUS_READY;
     EXPECT(gpu_swapchain_present(rig->swapchain, &status), ENGINE_RESULT_INVALID_STATE);
@@ -441,6 +482,13 @@ static int misuse(Rig *rig) {
     EXPECT(gpu_swapchain_acquire(rig->swapchain, &second, &status), ENGINE_RESULT_INVALID_STATE);
     CHECK(second == NULL, "out not reset");
     EXPECT(gpu_swapchain_present(rig->swapchain, &status), ENGINE_RESULT_INVALID_STATE);
+
+    /* GPU-081: a refused configure changes nothing, so the image stays
+     * acquired and is presented below without another configure. */
+    EXPECT(gpu_swapchain_configure(rig->swapchain, 0, 0), ENGINE_RESULT_INVALID_ARGUMENT);
+    EXPECT(gpu_swapchain_configure(rig->swapchain, 0, 1), ENGINE_RESULT_INVALID_ARGUMENT);
+    EXPECT(gpu_swapchain_configure(rig->swapchain, UINT32_MAX, UINT32_MAX), ENGINE_RESULT_NOT_SUPPORTED);
+    CHECK(expect_errors(rig, 0) == 0, "refused configure");
 
     gpu_texture_destroy(image);
     CHECK(expect_errors(rig, 1) == 0, "destroying a swapchain image");
@@ -843,6 +891,7 @@ static int run(Rig *rig) {
 
     CHECK(null_arguments(rig) == 0, "null_arguments");
     CHECK(creation(rig) == 0, "creation");
+    CHECK(swapchain_limit(rig) == 0, "swapchain_limit");
     CHECK(misuse(rig) == 0, "misuse");
     CHECK(many_frames(rig) == 0, "many_frames");
     CHECK(driver_results(rig) == 0, "driver_results");
