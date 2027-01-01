@@ -91,7 +91,7 @@ static EngineResult settle(GpuSwapchain *swapchain) {
     }
     VkSemaphoreSubmitInfo waits[2];
     uint32_t count = 0;
-    if (swapchain->acquired && swapchain->wait_pending) {
+    if (swapchain->wait_pending) { /* also without an image, see acquire_image */
         waits[count++] = (VkSemaphoreSubmitInfo){.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO,
                                                  .semaphore = swapchain->acquire[swapchain->slot],
                                                  .stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
@@ -109,7 +109,9 @@ static EngineResult settle(GpuSwapchain *swapchain) {
         driver = vkQueueSubmit2(device->queue.vk, 1, &submit, VK_NULL_HANDLE);
         if (driver == VK_SUCCESS) {
             swapchain->wait_pending = false;
-            swapchain->acquired->signalled = false;
+            if (swapchain->acquired) {
+                swapchain->acquired->signalled = false;
+            }
         }
     }
     if (driver == VK_SUCCESS) {
@@ -412,13 +414,15 @@ static EngineResult acquire_image(GpuSwapchain *swapchain, GpuTexture **out, Gpu
     default:
         return gpu_vk_surface_failure(device, swapchain->surface, "vkAcquireNextImageKHR", driver);
     }
+    swapchain->wait_pending = true; /* the semaphore gets its signal, whatever the index */
     if (index >= swapchain->count) {
+        /* No image to lend, so no submission or present follows: only the drain
+         * of a configure or destroy frees the semaphore. */
         ENGINE_LOG_ERROR(device->instance->logger, "Gpu", "vkAcquireNextImageKHR returned image %u of %u",
                          (unsigned)index, (unsigned)swapchain->count);
         return ENGINE_RESULT_NOT_SUPPORTED;
     }
     swapchain->acquired = &swapchain->images[index];
-    swapchain->wait_pending = true;
     swapchain->submitted = false;
     swapchain->suboptimal = driver == VK_SUBOPTIMAL_KHR;
     *out = &swapchain->acquired->texture;
@@ -435,7 +439,7 @@ EngineResult gpu_swapchain_acquire(GpuSwapchain *swapchain, GpuTexture **out, Gp
     if (!swapchain || !out || !out_status) {
         return ENGINE_RESULT_INVALID_ARGUMENT;
     }
-    if (!swapchain->configured || swapchain->acquired) {
+    if (!swapchain->configured || swapchain->acquired || swapchain->wait_pending) {
         return ENGINE_RESULT_INVALID_STATE;
     }
     if (is_lost(swapchain)) {

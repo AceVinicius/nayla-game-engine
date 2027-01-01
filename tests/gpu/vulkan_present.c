@@ -46,6 +46,9 @@
 static struct {
     VkResult acquire, present, submit, idle; /* VK_SUCCESS: not forced */
     const VkSurfaceCapabilitiesKHR *capabilities;
+    bool bad_index;        /* the next successful acquire names no image */
+    VkSemaphore undrained; /* that acquire's semaphore, until a submission waits on it */
+    uint32_t acquires;     /* calls of the driver's acquire */
     uint32_t swapchains_made;
     Display *display;
     Window window;
@@ -91,6 +94,7 @@ static VkResult take(VkResult *slot) {
 VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(VkDevice device, VkSwapchainKHR swapchain, uint64_t timeout,
                                                      VkSemaphore semaphore, VkFence fence, uint32_t *index) {
     REAL(vkAcquireNextImageKHR);
+    forced.acquires++;
     const VkResult result = take(&forced.acquire);
     if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
         return result; /* the semaphore stays unsignalled */
@@ -102,6 +106,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkAcquireNextImageKHR(VkDevice device, VkSwapchai
         }
     }
     const VkResult driver = real(device, swapchain, timeout, semaphore, fence, index);
+    if (forced.bad_index && (driver == VK_SUCCESS || driver == VK_SUBOPTIMAL_KHR)) {
+        forced.bad_index = false;
+        forced.undrained = semaphore; /* signalled, as for a real image */
+        *index = UINT32_MAX;
+    }
     return driver == VK_SUCCESS ? result : driver;
 }
 
@@ -124,6 +133,11 @@ VKAPI_ATTR VkResult VKAPI_CALL vkQueueSubmit2(VkQueue queue, uint32_t count, con
     }
     const VkResult driver = real(queue, count, submits, fence);
     for (uint32_t i = 0; driver == VK_SUCCESS && i < count; i++) {
+        for (uint32_t w = 0; w < submits[i].waitSemaphoreInfoCount; w++) {
+            if (submits[i].pWaitSemaphoreInfos[w].semaphore == forced.undrained) {
+                forced.undrained = VK_NULL_HANDLE;
+            }
+        }
         for (uint32_t w = 0; submits[i].signalSemaphoreInfoCount != 0 && w < submits[i].waitSemaphoreInfoCount; w++) {
             note_wait(submits[i].pWaitSemaphoreInfos[w].semaphore, submits[i].pSignalSemaphoreInfos[0].value);
         }
@@ -229,15 +243,15 @@ static int start_weston(void) {
     CHECK(weston > 0, "fork");
     char path[96];
     snprintf(path, sizeof path, "%s/nayla-present", runtime_dir);
-    for (int i = 0; i < 1000; i++) {
-        struct stat info;
-        if (stat(path, &info) == 0) {
-            return 0;
-        }
+    struct stat info;
+    bool ready = stat(path, &info) == 0;
+    for (int i = 0; i < 1000 && !ready; i++) {
         CHECK(waitpid(weston, NULL, WNOHANG) == 0, "weston exited; is it installed?");
         (void)nanosleep(&(struct timespec){0, 10000000}, NULL);
+        ready = stat(path, &info) == 0;
     }
-    CHECK(0, "weston made no socket");
+    CHECK(ready, "weston made no socket");
+    return 0;
 }
 
 /* --------------------------------------------------------------------- rig */
@@ -311,19 +325,16 @@ static int submit(Rig *rig, GpuTexture *image) {
 
 /* The next image, through any number of SKIPPED, each within the bound. */
 static int acquire(Rig *rig, GpuTexture **image) {
-    for (int i = 0; i < 20; i++) {
+    GpuSwapchainStatus status = GPU_SWAPCHAIN_STATUS_SKIPPED;
+    for (int i = 0; i < 20 && status == GPU_SWAPCHAIN_STATUS_SKIPPED; i++) {
         pump(rig);
-        GpuSwapchainStatus status = GPU_SWAPCHAIN_STATUS_NONE;
         const uint64_t start = now_ns();
         CHECK_OK(gpu_swapchain_acquire(rig->swapchain, image, &status));
         CHECK(now_ns() - start < ACQUIRE_LIMIT_NS, "acquire took too long");
-        if (status == GPU_SWAPCHAIN_STATUS_READY) {
-            CHECK(*image != NULL, "READY without an image");
-            return 0;
-        }
-        CHECK(status == GPU_SWAPCHAIN_STATUS_SKIPPED && *image == NULL, "status %d", (int)status);
+        CHECK((status == GPU_SWAPCHAIN_STATUS_READY) == (*image != NULL), "status %d and its image", (int)status);
     }
-    CHECK(0, "no image in 20 acquires");
+    CHECK(status == GPU_SWAPCHAIN_STATUS_READY, "no image in 20 acquires: status %d", (int)status);
+    return 0;
 }
 
 static int present(Rig *rig, GpuSwapchainStatus want) {
@@ -626,6 +637,47 @@ static int driver_results(Rig *rig) {
     return expect_errors(rig, 0);
 }
 
+/* gpu.md section 13: a successful acquire that names no image still signals its
+ * semaphore. No other acquire may use it, and configure and destroy drain it. */
+static int bad_image_index(Rig *rig) {
+    for (int destroy = 0; destroy < 2; destroy++) {
+        /* After a configure there is no frame callback to wait for. */
+        CHECK(configure(rig, rig->width, rig->height) == 0, "configure");
+        GpuTexture *image = POISON(GpuTexture);
+        GpuSwapchainStatus status = GPU_SWAPCHAIN_STATUS_READY;
+        forced.bad_index = true;
+        EXPECT(gpu_swapchain_acquire(rig->swapchain, &image, &status), ENGINE_RESULT_NOT_SUPPORTED);
+        CHECK(image == NULL && status == GPU_SWAPCHAIN_STATUS_NONE, "outs not reset");
+        CHECK(!forced.bad_index && forced.undrained != VK_NULL_HANDLE, "no acquire was forced");
+        CHECK(expect_errors(rig, 1) == 0, "bad index");
+
+        const uint32_t acquires = forced.acquires;
+        image = POISON(GpuTexture);
+        status = GPU_SWAPCHAIN_STATUS_READY;
+        EXPECT(gpu_swapchain_acquire(rig->swapchain, &image, &status), ENGINE_RESULT_INVALID_STATE);
+        CHECK(image == NULL && status == GPU_SWAPCHAIN_STATUS_NONE, "outs not reset");
+        CHECK(forced.acquires == acquires, "the driver was asked to signal the semaphore again");
+        CHECK(submit(rig, NULL) == 0, "submit"); /* with an acquire pending and no image */
+        EXPECT(gpu_swapchain_present(rig->swapchain, &status), ENGINE_RESULT_INVALID_STATE);
+
+        if (destroy) {
+            gpu_swapchain_destroy(rig->swapchain);
+            CHECK(rig->tracker.live_count == 0, "the swapchain leaks");
+            CHECK(forced.undrained == VK_NULL_HANDLE, "destroy did not drain the acquire");
+            CHECK(open_swapchain(rig) == 0, "open");
+        } else {
+            /* A drain that fails keeps the acquire pending for the next. */
+            forced.submit = VK_ERROR_OUT_OF_HOST_MEMORY;
+            EXPECT(gpu_swapchain_configure(rig->swapchain, rig->width, rig->height), ENGINE_RESULT_OUT_OF_MEMORY);
+            CHECK(expect_errors(rig, 1) == 0, "failed drain");
+        }
+        CHECK(configure(rig, rig->width, rig->height) == 0, "configure after it");
+        CHECK(forced.undrained == VK_NULL_HANDLE, "configure did not drain the acquire");
+        CHECK(frames(rig, 5) == 0, "frames after it");
+    }
+    return expect_errors(rig, 0);
+}
+
 /* GPU-081: a surface without area, and records that cannot be used. */
 static int surface_records(Rig *rig) {
     VkSurfaceCapabilitiesKHR capabilities = {.minImageCount = 2,
@@ -905,6 +957,7 @@ static int run(Rig *rig) {
     CHECK(misuse(rig) == 0, "misuse");
     CHECK(many_frames(rig) == 0, "many_frames");
     CHECK(driver_results(rig) == 0, "driver_results");
+    CHECK(bad_image_index(rig) == 0, "bad_image_index");
     CHECK(surface_records(rig) == 0, "surface_records");
     if (wayland) {
         CHECK(paced(rig) == 0, "paced");

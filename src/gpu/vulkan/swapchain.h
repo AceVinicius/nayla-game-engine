@@ -43,7 +43,8 @@ struct GpuSwapchain {
     uint64_t waited[GPU_VK_MAX_SWAPCHAIN_IMAGES];
     uint32_t slot;
     GpuVkSwapchainImage *acquired; /* or NULL; its semaphore is acquire[slot] */
-    bool wait_pending;             /* nothing has waited on acquire[slot] yet */
+    bool wait_pending;             /* nothing has waited on acquire[slot] yet; also true without
+                                    * `acquired`, after an acquire that named no image */
     bool submitted;                /* something was submitted since the acquire (GPU-085) */
     bool suboptimal;
 };
