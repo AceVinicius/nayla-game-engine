@@ -287,6 +287,27 @@ static int open_swapchain(Rig *rig) {
 
 /* ------------------------------------------------------------------- cases */
 
+/* GPU-014, GPU-015: NULL arguments, with the outs reset. */
+static int null_arguments(Rig *rig) {
+    GpuSwapchain *made = POISON(GpuSwapchain);
+    EXPECT(gpu_swapchain_create(&made, NULL, &rig->allocator, rig->surface), ENGINE_RESULT_INVALID_ARGUMENT);
+    CHECK(made == NULL, "out not reset");
+    EXPECT(gpu_swapchain_create(&made, rig->device, &rig->allocator, NULL), ENGINE_RESULT_INVALID_ARGUMENT);
+    GpuSwapchainInfo info = {1, 1, 1};
+    EXPECT(gpu_swapchain_get_info(NULL, &info), ENGINE_RESULT_INVALID_ARGUMENT);
+    CHECK(info.width == 0 && info.height == 0 && info.format == 0, "info not reset");
+    GpuTexture *image = POISON(GpuTexture);
+    GpuSwapchainStatus status = GPU_SWAPCHAIN_STATUS_READY;
+    EXPECT(gpu_swapchain_acquire(NULL, &image, &status), ENGINE_RESULT_INVALID_ARGUMENT);
+    CHECK(image == NULL && status == GPU_SWAPCHAIN_STATUS_NONE, "outs not reset");
+    status = GPU_SWAPCHAIN_STATUS_READY;
+    EXPECT(gpu_swapchain_present(NULL, &status), ENGINE_RESULT_INVALID_ARGUMENT);
+    CHECK(status == GPU_SWAPCHAIN_STATUS_NONE, "status not reset");
+    EXPECT(gpu_swapchain_configure(NULL, 1, 1), ENGINE_RESULT_INVALID_ARGUMENT);
+    gpu_swapchain_destroy(NULL);
+    return 0;
+}
+
 /* GPU-080, GPU-081, GPU-082, and the states before a configure. */
 static int creation(Rig *rig) {
     GpuSwapchain *refused = POISON(GpuSwapchain);
@@ -637,6 +658,7 @@ static int run(Rig *rig) {
     CHECK_OK(platform_window_get_framebuffer_size(rig->window, &rig->width, &rig->height));
     CHECK(rig->width >= 2 && rig->height >= 2, "the window has no size");
 
+    CHECK(null_arguments(rig) == 0, "null_arguments");
     CHECK(creation(rig) == 0, "creation");
     CHECK(misuse(rig) == 0, "misuse");
     CHECK(many_frames(rig) == 0, "many_frames");
