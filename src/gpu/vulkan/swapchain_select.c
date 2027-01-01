@@ -64,3 +64,14 @@ bool gpu_vk_swapchain_choose(const VkSurfaceCapabilitiesKHR *capabilities, uint3
                                   .alpha = (VkCompositeAlphaFlagBitsKHR)(alphas & (~alphas + 1u))};
     return true;
 }
+
+GpuVkMaintenance gpu_vk_swapchain_maintenance(const GpuVkMaintenanceRecord *record) {
+    if (!record->surface_capabilities2 || !record->swapchain || !record->feature) {
+        return GPU_VK_MAINTENANCE_NONE;
+    }
+    /* EXT first: drivers and validation layers older than the KHR form know it. */
+    if (record->surface_ext && record->swapchain_ext) {
+        return GPU_VK_MAINTENANCE_EXT;
+    }
+    return record->surface_khr && record->swapchain_khr ? GPU_VK_MAINTENANCE_KHR : GPU_VK_MAINTENANCE_NONE;
+}

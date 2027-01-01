@@ -119,6 +119,35 @@ static int transform_and_alpha(void) {
     return 0;
 }
 
+/* gpu.md section 13: every partial set of what present fences need falls back. */
+static int maintenance(void) {
+    static const struct {
+        const char *what;
+        GpuVkMaintenanceRecord record; /* capabilities2, KHR, EXT; swapchain, KHR, EXT, feature */
+        GpuVkMaintenance want;
+    } rows[] = {
+        {"all KHR", {true, true, false, true, true, false, true}, GPU_VK_MAINTENANCE_KHR},
+        {"all EXT", {true, false, true, true, false, true, true}, GPU_VK_MAINTENANCE_EXT},
+        {"both forms", {true, true, true, true, true, true, true}, GPU_VK_MAINTENANCE_EXT},
+        {"both, KHR surface only", {true, true, false, true, true, true, true}, GPU_VK_MAINTENANCE_KHR},
+        {"nothing", {false, false, false, false, false, false, false}, GPU_VK_MAINTENANCE_NONE},
+        {"no get_surface_capabilities2", {false, true, true, true, true, true, true}, GPU_VK_MAINTENANCE_NONE},
+        {"KHR surface, no device", {true, true, false, true, false, false, true}, GPU_VK_MAINTENANCE_NONE},
+        {"EXT surface, no device", {true, false, true, true, false, false, true}, GPU_VK_MAINTENANCE_NONE},
+        {"KHR device, no surface", {true, false, false, true, true, false, true}, GPU_VK_MAINTENANCE_NONE},
+        {"EXT device, no surface", {true, false, false, true, false, true, true}, GPU_VK_MAINTENANCE_NONE},
+        {"KHR device, EXT surface", {true, false, true, true, true, false, true}, GPU_VK_MAINTENANCE_NONE},
+        {"EXT device, KHR surface", {true, true, false, true, false, true, true}, GPU_VK_MAINTENANCE_NONE},
+        {"no feature", {true, true, true, true, true, true, false}, GPU_VK_MAINTENANCE_NONE},
+        {"no swapchain", {true, true, true, false, true, true, true}, GPU_VK_MAINTENANCE_NONE},
+    };
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        const GpuVkMaintenance got = gpu_vk_swapchain_maintenance(&rows[i].record);
+        CHECK(got == rows[i].want, "%s: %d, expected %d", rows[i].what, (int)got, (int)rows[i].want);
+    }
+    return 0;
+}
+
 int main(void) {
     static const TestCase tests[] = {
         {"formats", formats},
@@ -127,6 +156,7 @@ int main(void) {
         {"no area", no_area},
         {"image counts", image_counts},
         {"transform and alpha", transform_and_alpha},
+        {"swapchain maintenance", maintenance},
     };
     return RUN_TESTS(tests);
 }

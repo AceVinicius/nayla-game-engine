@@ -27,4 +27,26 @@ bool gpu_vk_swapchain_format(const VkSurfaceFormatKHR *formats, uint32_t count, 
 bool gpu_vk_swapchain_choose(const VkSurfaceCapabilitiesKHR *capabilities, uint32_t width, uint32_t height,
                              GpuVkSwapchainChoice *out);
 
+/* Present fences (gpu.md section 13). Their KHR and EXT forms share every
+ * structure and value; older headers do not name the KHR ones. */
+#define GPU_VK_SURFACE_MAINTENANCE_KHR "VK_KHR_surface_maintenance1"
+#define GPU_VK_SURFACE_MAINTENANCE_EXT "VK_EXT_surface_maintenance1"
+#define GPU_VK_SWAPCHAIN_MAINTENANCE_KHR "VK_KHR_swapchain_maintenance1"
+#define GPU_VK_SWAPCHAIN_MAINTENANCE_EXT "VK_EXT_swapchain_maintenance1"
+
+/* What the driver offers of what present fences need. */
+typedef struct {
+    bool surface_capabilities2, surface_khr, surface_ext; /* of the instance */
+    bool swapchain, swapchain_khr, swapchain_ext, feature; /* of the device */
+} GpuVkMaintenanceRecord;
+
+typedef enum {
+    GPU_VK_MAINTENANCE_NONE, /* no present fences: every other combination */
+    GPU_VK_MAINTENANCE_KHR,
+    GPU_VK_MAINTENANCE_EXT,
+} GpuVkMaintenance;
+
+/* Which form of swapchain maintenance to enable on the device. */
+GpuVkMaintenance gpu_vk_swapchain_maintenance(const GpuVkMaintenanceRecord *record);
+
 #endif

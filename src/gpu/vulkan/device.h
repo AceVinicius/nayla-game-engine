@@ -27,6 +27,8 @@ struct GpuDevice {
     uint32_t child_count;                       /* live children (GPU-014) */
     GpuTexture *new_textures; /* awaiting their first transition (resource.h) */
     GpuSwapchain *swapchains; /* the live ones, whose acquires submissions carry */
+    /* Presents carry a fence (gpu.md section 13). Tests force it off. */
+    bool present_fences;
     bool lost; /* GPU-016: sticky, set only by gpu_vk_device_set_lost */
 };
 

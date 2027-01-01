@@ -61,6 +61,15 @@ static EngineResult find_extensions(GpuInstance *instance, bool *out_portability
         instance->surface_extension && gpu_vk_has_extension(items, count, GPU_VK_XLIB_SURFACE_EXTENSION);
     instance->wayland_surface =
         instance->surface_extension && gpu_vk_has_extension(items, count, GPU_VK_WAYLAND_SURFACE_EXTENSION);
+    /* gpu.md section 13: surface maintenance requires surface capabilities 2,
+     * and both are enabled together. */
+    if (instance->surface_extension &&
+        gpu_vk_has_extension(items, count, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME)) {
+        GpuVkMaintenanceRecord *record = &instance->maintenance;
+        record->surface_khr = gpu_vk_has_extension(items, count, GPU_VK_SURFACE_MAINTENANCE_KHR);
+        record->surface_ext = gpu_vk_has_extension(items, count, GPU_VK_SURFACE_MAINTENANCE_EXT);
+        record->surface_capabilities2 = record->surface_khr || record->surface_ext;
+    }
     engine_free(instance->allocator, items);
     return ENGINE_RESULT_SUCCESS;
 }
@@ -101,7 +110,7 @@ static EngineResult create_vk_instance(GpuInstance *instance, uint32_t flags) {
                                                  " or " VK_EXT_DEBUG_UTILS_EXTENSION_NAME " is missing");
     }
 
-    const char *extensions[5];
+    const char *extensions[8];
     uint32_t extension_count = 0;
     VkInstanceCreateFlags create_flags = 0;
     if (instance->surface_extension) {
@@ -113,6 +122,15 @@ static EngineResult create_vk_instance(GpuInstance *instance, uint32_t flags) {
     }
     if (instance->wayland_surface) {
         extensions[extension_count++] = GPU_VK_WAYLAND_SURFACE_EXTENSION;
+    }
+    if (instance->maintenance.surface_capabilities2) {
+        extensions[extension_count++] = VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME;
+    }
+    if (instance->maintenance.surface_khr) {
+        extensions[extension_count++] = GPU_VK_SURFACE_MAINTENANCE_KHR;
+    }
+    if (instance->maintenance.surface_ext) {
+        extensions[extension_count++] = GPU_VK_SURFACE_MAINTENANCE_EXT;
     }
     if (portability) {
         /* GPU-023: without it, portability drivers are filtered out. */
