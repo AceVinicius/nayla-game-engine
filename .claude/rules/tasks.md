@@ -67,7 +67,7 @@ So specs, ADRs, build, CI, gates, tools, agent config and architecture tests are
 
 ## Audits
 
-`tools/audit <role>` runs a scheduled agent (`.claude/skills/audit-<role>/`; today `qa`) that files its findings with `tools/factory propose`, labelled `proposed`, at most 3 open at once. **`proposed` means not approved**: the owner approves by removing the label (or rejects by closing the issue). Until then `ready` and `tools/queue` skip it and `gate` keeps its PR for the owner. An agent never removes the label or starts such an issue on its own.
+`tools/audit <role>` runs a scheduled agent (`.claude/skills/audit-<role>/`: `qa`, `security`, `lead`, `agent`) that files its findings with `tools/factory propose`, labelled `proposed`, at most 3 open per role. **`proposed` means not approved**: the owner approves by removing the label (or rejects by closing the issue). Until then `ready` and `tools/queue` skip it and `gate` keeps its PR for the owner. An agent never removes the label or starts such an issue on its own.
 
 ## Goals
 

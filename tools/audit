@@ -3,34 +3,49 @@
 # `proposed` issues (rules/tasks.md § Audits). It runs on origin/main in its own
 # temporary worktree and never touches this checkout.
 #
-# usage: tools/audit <role>              run now
-#        tools/audit --install <role>    run weekly (macOS LaunchAgent)
+# usage: tools/audit [--dry-run] [--force] <role>   run now
+#        tools/audit --install <role>               run weekly (macOS LaunchAgent)
 #        tools/audit --uninstall <role>
+# --dry-run: propose creates nothing and what it would create goes to the log;
+# the commit is not recorded and the label is not needed. --force: run although
+# origin/main is unchanged. AUDIT_STATE_DIR: where the audited commits are kept
+# (default <git dir>/audit), for a CI runner to cache.
 # A new role: add it to ROLES and write .claude/skills/audit-<role>/SKILL.md.
+# The developer role is tools/queue.
 # Logs in <git dir>/audit-logs. Exit: 0 done or skipped, 1 the audit failed, 2 error.
-# The session is stopped after AUDIT_TIMEOUT seconds (default one hour).
+# The session is stopped after AUDIT_TIMEOUT seconds (default one hour). While
+# another audit runs, a run skips, or waits up to AUDIT_LOCK_WAIT seconds: the
+# installed jobs do, as launchd starts all those missed during sleep together.
 
 set -uo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FACTORY="$PROJECT_DIR/tools/factory"
-ROLES="qa"
-TIMEOUT="${AUDIT_TIMEOUT:-3600}"
+ROLES="qa security lead agent"
+DEFAULT_TIMEOUT=3600
+TIMEOUT="${AUDIT_TIMEOUT:-$DEFAULT_TIMEOUT}"
+LOCK_WAIT="${AUDIT_LOCK_WAIT:-0}"
 
 say() { echo "audit: $*"; }
 die() { say "$*" >&2; exit 2; }
-usage() { die "usage: tools/audit [--install|--uninstall] <role> (roles: $ROLES)"; }
+usage() { die "usage: tools/audit [[--dry-run] [--force] | --install | --uninstall] <role> (roles: $ROLES)"; }
 
-mode=run
-case "${1:-}" in
-    --install) mode=install; shift ;;
-    --uninstall) mode=uninstall; shift ;;
-esac
+mode=run dry="" force=""
+while [[ "${1:-}" == --* ]]; do
+    case "$1" in
+        --install | --uninstall) [ "$mode" = run ] || usage; mode="${1#--}" ;;
+        --dry-run) dry=1 ;;
+        --force) force=1 ;;
+        *) usage ;;
+    esac
+    shift
+done
+[ "$mode" = run ] || [ -z "$dry$force" ] || usage
 [ $# -eq 1 ] && [[ "$1" =~ ^[a-z]+$ ]] && [[ " $ROLES " == *" $1 "* ]] || usage
 role="$1"
 
 COMMON="$(git -C "$PROJECT_DIR" rev-parse --path-format=absolute --git-common-dir)" || die "not a git checkout"
-LOGS="$COMMON/audit-logs" STATE="$COMMON/audit"
+LOGS="$COMMON/audit-logs" STATE="${AUDIT_STATE_DIR:-$COMMON/audit}"
 
 xml() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
 
@@ -58,9 +73,16 @@ schedule() {
     done
     path+="/usr/bin:/bin:/usr/sbin:/sbin"
     mkdir -p "$(dirname "$plist")" "$LOGS" || die "cannot create directories"
-    local log
+    local log day=0 r
+    for r in $ROLES; do
+        day=$((day + 1))
+        [ "$r" != "$role" ] || break
+    done
     log="$(xml "$LOGS/launchd-$role.log")"
-    # Mondays 09:00; launchd runs a job missed during sleep on wake.
+    # Long enough for every other role to run to its timeout first.
+    local wait=$(($(wc -w <<<"$ROLES") * DEFAULT_TIMEOUT))
+    # One lock serves every audit, so each role has its own weekday (the first of
+    # ROLES on Monday) at 09:00; launchd runs a job missed during sleep on wake.
     cat >"$plist" <<PLIST || die "cannot write $plist"
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -73,9 +95,9 @@ schedule() {
         <string>$role</string>
     </array>
     <key>EnvironmentVariables</key>
-    <dict><key>PATH</key><string>$(xml "$path")</string></dict>
+    <dict><key>PATH</key><string>$(xml "$path")</string><key>AUDIT_LOCK_WAIT</key><string>$wait</string></dict>
     <key>StartCalendarInterval</key>
-    <dict><key>Weekday</key><integer>1</integer><key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer></dict>
+    <dict><key>Weekday</key><integer>$day</integer><key>Hour</key><integer>9</integer><key>Minute</key><integer>0</integer></dict>
     <key>StandardOutPath</key><string>$log</string>
     <key>StandardErrorPath</key><string>$log</string>
 </dict>
@@ -83,7 +105,7 @@ schedule() {
 PLIST
     launchctl bootout "$domain/$label" 2>/dev/null
     launchctl bootstrap "$domain" "$plist" || { rm -f "${plist:?}"; die "launchctl could not load $label"; }
-    say "$label installed: Mondays 09:00, log $LOGS/launchd-$role.log"
+    say "$label installed: weekly on weekday $day (1 = Monday) at 09:00, log $LOGS/launchd-$role.log"
 }
 [ "$mode" = run ] || { schedule; exit 0; }
 
@@ -93,21 +115,36 @@ PLIST
 ALLOWED=("Read(./**)" "Bash(tools/factory issues)" "Bash(tools/factory issue *)"
     "Bash(tools/factory rule *)" "Bash(tools/factory propose *)")
 DENIED=(Edit Write NotebookEdit "mcp__*" "Bash(git *)" "Bash(gh *)")
-for cmd in check build test toc prove claim release gate attest pr-wait pr-answer pr-comments cleanup ready status; do
+denied_commands=(check build test toc prove claim release gate attest pr-wait pr-answer pr-comments cleanup ready status)
+# Token use of this checkout's sessions: the agent engineer's alone.
+if [ "$role" = agent ]; then
+    ALLOWED+=("Bash(tools/factory usage *)")
+else
+    denied_commands+=(usage)
+fi
+for cmd in "${denied_commands[@]}"; do
     DENIED+=("Bash(tools/factory $cmd *)")
 done
 
 [[ "$TIMEOUT" =~ ^[1-9][0-9]*$ ]] || die "AUDIT_TIMEOUT is not a number of seconds"
+[[ "$LOCK_WAIT" =~ ^(0|[1-9][0-9]*)$ ]] || die "AUDIT_LOCK_WAIT is not a number of seconds"
 mkdir -p "$LOGS" "$STATE" || die "cannot create $LOGS"
 # One audit at a time; the claim of a dead process can be taken (tools/factory).
 export FACTORY_OWNER_PID=$$
-"$FACTORY" claim audit >/dev/null
-case $? in
-    0) ;;
-    3) say "skipped: another audit is running"; exit 0 ;;
-    *) die "cannot lock" ;;
-esac
-tree="" child=""
+# Counts its own sleeps, not the clock, which runs on while the host sleeps.
+waited=0
+while :; do
+    "$FACTORY" claim audit >/dev/null
+    case $? in
+        0) break ;;
+        3) ;;
+        *) die "cannot lock" ;;
+    esac
+    [ "$waited" -lt "$LOCK_WAIT" ] || { say "skipped: another audit is running"; exit 0; }
+    sleep 1
+    waited=$((waited + 1))
+done
+tree="" child="" log="" proposals=""
 # The session runs in its own process group: end all of it.
 stop_claude() {
     [ -n "$child" ] && kill -TERM -- "-$child" 2>/dev/null || return 0
@@ -119,6 +156,10 @@ stop_claude() {
 }
 cleanup() {
     stop_claude
+    # Appended after the run: the done line had to be the session's last.
+    if [ -s "$proposals" ]; then
+        { cat "$proposals" >>"$log" && rm -f "${proposals:?}"; } || say "the proposals are in $proposals" >&2
+    fi
     [ -z "$tree" ] || git -C "$PROJECT_DIR" worktree remove --force "$tree" 2>/dev/null \
         || rmdir "$tree" 2>/dev/null || say "could not remove the worktree $tree" >&2
     "$FACTORY" release audit >/dev/null
@@ -129,18 +170,23 @@ trap 'exit 130' INT TERM HUP
 git -C "$PROJECT_DIR" fetch -q origin +refs/heads/main:refs/remotes/origin/main || die "cannot fetch origin/main"
 sha="$(git -C "$PROJECT_DIR" rev-parse --verify 'origin/main^{commit}')" || die "no origin/main"
 last="$(cat "$STATE/$role.sha" 2>/dev/null)"
-[ "$sha" != "$last" ] || { say "skipped: origin/main is unchanged since the last audit (${sha:0:7})"; exit 0; }
-"$FACTORY" propose --room >/dev/null
+[ -n "$force" ] || [ "$sha" != "$last" ] || { say "skipped: origin/main is unchanged since the last audit (${sha:0:7})"; exit 0; }
+log="$LOGS/$(date +%Y%m%d-%H%M%S)-$role.log"
+[ -z "$dry" ] || proposals="${log%.log}.proposals"
+tree="$(mktemp -d)" || die "cannot create a temporary directory"
+git -C "$PROJECT_DIR" worktree add -q --detach "$tree" "$sha" || die "cannot check out $sha"
+[ -f "$tree/.claude/skills/audit-$role/SKILL.md" ] || die "origin/main has no audit-$role skill"
+# The session proposes with that checkout's factory: an older one would create.
+[ -z "$dry" ] || grep -q audit-run "$tree/tools/factory" || die "origin/main's tools/factory knows no dry run"
+# What its propose goes by, where the session cannot write.
+private="$(git -C "$tree" rev-parse --absolute-git-dir)" || die "no git dir for $tree"
+printf '%s\n%s\n' "$role" "$proposals" >"$private/audit-run" || die "cannot write the audit's role"
+"$tree/tools/factory" propose --room >/dev/null
 case $? in
     0) ;;
     3) say "skipped: the cap of open proposed issues is reached"; exit 0 ;;
     *) die "cannot tell how many proposals are open" ;;
 esac
-
-tree="$(mktemp -d)" || die "cannot create a temporary directory"
-git -C "$PROJECT_DIR" worktree add -q --detach "$tree" "$sha" || die "cannot check out $sha"
-[ -f "$tree/.claude/skills/audit-$role/SKILL.md" ] || die "origin/main has no audit-$role skill"
-log="$LOGS/$(date +%Y%m%d-%H%M%S)-$role.log"
 say "$role audit of ${sha:0:7} (log: $log)"
 # Project settings only: the user's own allow rules must not widen these.
 # macOS has no timeout(1). Job control gives the session its own process group.
@@ -167,6 +213,10 @@ last_line="$(grep -v '^[[:space:]]*$' "$log" | tail -n 1)"
 if [ "$rc" -ne 0 ] || [[ ! "$last_line" =~ ^audit:\ done[[:space:]]*$ ]]; then
     say "failed (claude exit $rc), see $log" >&2
     exit 1
+fi
+if [ -n "$dry" ]; then
+    say "done (dry run: what it would create is at the end of $log)"
+    exit 0
 fi
 echo "$sha" >"$STATE/$role.sha" || die "cannot record the audited commit"
 say "done"
