@@ -65,7 +65,7 @@ Letting the renderer link `engine_gpu`, or a GPU backend link `engine_platform`,
 
 *The loader DLL in Windows CI.* The SDK tree that CI unpacks has none ([#167](https://github.com/AceVinicius/nayla-game-engine/issues/167)).
 
-1. **LunarG's separate runtime components archive.** **Not chosen.** The owner's approval names the SDK, not this archive, and the tests pass without it. Its benefit would be a pinned loader.
+1. **LunarG's separate runtime components archive.** **Not chosen.** The owner's approval names the SDK, not this archive, and the tests pass without it, as far as #167 shows (Decision 6, *Known limit*). Its benefit would be a pinned loader.
 2. **The loader already on the runner image.** **Chosen.**
 
 ## Decision
@@ -105,7 +105,7 @@ Letting the renderer link `engine_gpu`, or a GPU backend link `engine_platform`,
      - *macOS:* the loader ignores the variables only when [the effective and real user or group differ](https://github.com/KhronosGroup/Vulkan-Loader/blob/v1.4.372/loader/loader_environment.c#L40), that is for setuid and setgid programs. The tests are not, so they need nothing.
    - **Making them visible (#168).** The other GPU tests need a driver and, in Debug, the validation layer.
      - *Windows:* CI registers both manifests under `HKEY_LOCAL_MACHINE`, in [`SOFTWARE\Khronos\Vulkan\Drivers`](https://github.com/KhronosGroup/Vulkan-Loader/blob/v1.4.372/docs/LoaderDriverInterface.md#driver-discovery-on-windows) and [`ExplicitLayers`](https://github.com/KhronosGroup/Vulkan-Loader/blob/v1.4.372/docs/LoaderLayerInterface.md#windows-layer-discovery). An elevated process reads these keys; it does not read the `HKEY_CURRENT_USER` ones.
-     - *macOS:* CI selects the driver with [`VK_DRIVER_FILES`](https://github.com/KhronosGroup/Vulkan-Loader/blob/v1.4.372/docs/LoaderDriverInterface.md#overriding-the-default-driver-usage), because several are installed. Homebrew's layer manifest gives only a file name, which the loader leaves to [the system's library search](https://github.com/KhronosGroup/Vulkan-Loader/blob/v1.4.372/docs/LoaderLayerInterface.md#layer-manifest-file-format), and that does not include Homebrew's directory. Instance creation then fails, and so do the Debug tests ([#166](https://github.com/AceVinicius/nayla-game-engine/issues/166)). #172 adds that directory to the run path of the build tree's executables.
+     - *macOS:* CI selects the driver with [`VK_DRIVER_FILES`](https://github.com/KhronosGroup/Vulkan-Loader/blob/v1.4.372/docs/LoaderDriverInterface.md#overriding-the-default-driver-discovery), because several are installed. Homebrew's layer manifest gives only a file name, which the loader leaves to [the system's library search](https://github.com/KhronosGroup/Vulkan-Loader/blob/v1.4.372/docs/LoaderLayerInterface.md#layer-manifest-file-format), and that does not include Homebrew's directory. Instance creation then fails, and so do the Debug tests ([#166](https://github.com/AceVinicius/nayla-game-engine/issues/166)). #172 adds that directory to the run path of the build tree's executables.
 6. **Packages for Windows and macOS (#168).** As the owner approved them in [#100](https://github.com/AceVinicius/nayla-game-engine/issues/100) and [#165](https://github.com/AceVinicius/nayla-game-engine/issues/165). **None is shipped:** not MoltenVK, the loader, the layer or any driver.
 
    | | Headers, loader to link, validation layer | Loader at run time | Driver in CI | Approved for |
