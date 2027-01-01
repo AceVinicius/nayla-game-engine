@@ -566,17 +566,21 @@ has_criteria() {
 }
 
 # Audit agents file issues only through `propose`: labelled `proposed`, which
-# means not approved until the owner removes it (rules/tasks.md § Audits).
+# means not approved until the owner removes it (rules/tasks.md § Audits). The
+# cap is per role, marked in the body.
 PROPOSED_CAP=3
 ISSUE_LIMIT=1000
 
-# "<number>|<state>|<labels>|<title>" for every issue of the owner. Fails when
-# the answer is unknown: gh failed, or the list may be cut at the limit.
+# "<number>|<state>|<labels>|<role>|<title>" for every issue of the owner. The role
+# is the last marker in the body, qa without one (the pilot wrote none). Fails
+# when the answer is unknown: gh failed, or the list may be cut at the limit.
 owner_issues() {
     local out
     out="$(gh_q issue list --repo "$REPO" --author "$OWNER" --state all --limit "$ISSUE_LIMIT" \
-        --json number,state,labels,title -q '"ok", (.[] | [(.number | tostring), .state,
-            ([.labels[].name] | join(",")), (.title | gsub("[[:cntrl:]]"; " "))] | join("|"))')" || return 1
+        --json number,state,labels,title,body -q '"ok", (.[] | [(.number | tostring), .state,
+            ([.labels[].name] | join(",")),
+            ((.body // "") | split("\n") | map(capture("^<!-- audit-role: (?<r>[a-z]+) -->\r?$").r) | last // "qa"),
+            (.title | gsub("[[:cntrl:]]"; " "))] | join("|"))')" || return 1
     [ "${out%%$'\n'*}" = ok ] && [ "$(grep -c . <<<"$out")" -le "$ISSUE_LIMIT" ] || return 1
     sed 1d <<<"$out"
 }
@@ -585,7 +589,7 @@ cmd_issues() {
     [ $# -eq 0 ] || die "usage: factory issues"
     local issues
     issues="$(owner_issues)" || die "issues: cannot list issues"
-    awk -F'|' 'NF { t = $0; sub(/^[^|]*\|[^|]*\|[^|]*\|/, "", t); print "#" $1 " [" $2 "] [" $3 "] " t }' <<<"$issues"
+    awk -F'|' 'NF { t = $0; sub(/^([^|]*\|){4}/, "", t); print "#" $1 " [" $2 "] [" $3 "] " t }' <<<"$issues"
 }
 
 # True if the body on stdin has a "## Dependencies" section that `ready` can read
@@ -601,9 +605,13 @@ has_dependencies() {
 
 # propose <title> - (body on stdin): the only way an audit creates an issue.
 # propose --room: how many more may be proposed; exit 3 if none.
+# tools/audit sets AUDIT_ROLE, and for a dry run AUDIT_DRY_RUN: the file that
+# gets the proposals instead of GitHub.
 cmd_propose() {
     local usage='usage: factory propose (<title> - | --room), the body on stdin'
     local title="" body="" issues open room url
+    local role="${AUDIT_ROLE:-}" dry="${AUDIT_DRY_RUN:-}"
+    [[ "$role" =~ ^[a-z]+$ ]] || die "propose: AUDIT_ROLE is not set (tools/audit sets it)"
     if [ "${1:-}" = --room ]; then
         [ $# -eq 1 ] || die "$usage"
     else
@@ -626,27 +634,45 @@ cmd_propose() {
         done
     fi
     issues="$(owner_issues)" || die "propose: cannot list issues, nothing created"
-    open="$(awk -F'|' '$2 == "OPEN" && index("," $3 ",", ",proposed,") { n++ } END { print n + 0 }' <<<"$issues")" \
+    # A dry run counts what it would have created.
+    if [ -e "$dry" ]; then
+        local planned
+        planned="$(R="$role" awk 'sub(/^would create: /, "") { print "0|OPEN|proposed|" ENVIRON["R"] "|" $0 }' "$dry")" \
+            || die "propose: cannot read $dry"
+        issues+=$'\n'"$planned"
+    fi
+    open="$(R="$role" awk -F'|' '$2 == "OPEN" && index("," $3 ",", ",proposed,") && $4 == ENVIRON["R"] { n++ }
+        END { print n + 0 }' <<<"$issues")" \
         || die "propose: cannot count the proposals"
     room=$((PROPOSED_CAP > open ? PROPOSED_CAP - open : 0))
     if [ -z "$title" ]; then
-        local labels
-        labels="$(gh_q label list --repo "$REPO" --limit 1000 --json name -q '"ok", .[].name')" \
-            && [ "${labels%%$'\n'*}" = ok ] || die "propose: cannot list labels"
-        grep -qxF proposed <<<"$labels" \
-            || die "propose: the label 'proposed' does not exist (gh label create proposed)"
+        if [ -z "$dry" ]; then
+            local labels
+            labels="$(gh_q label list --repo "$REPO" --limit 1000 --json name -q '"ok", .[].name')" \
+                && [ "${labels%%$'\n'*}" = ok ] || die "propose: cannot list labels"
+            grep -qxF proposed <<<"$labels" \
+                || die "propose: the label 'proposed' does not exist (gh label create proposed)"
+        fi
         echo "$room"
         [ "$room" -gt 0 ] || return 3
         return 0
     fi
-    [ "$room" -gt 0 ] || { echo "propose: refused, $open open proposed issues (cap $PROPOSED_CAP)"; return 3; }
+    [ "$room" -gt 0 ] || { echo "propose: refused, $open open proposed $role issues (cap $PROPOSED_CAP)"; return 3; }
     # ENVIRON, not -v: awk would expand backslashes in the title.
     if T="$title" awk '
         function norm(s) { gsub(/^[ \t]+|[ \t]+$/, "", s); return tolower(s) }
-        { sub(/^[^|]*\|[^|]*\|[^|]*\|/, ""); if (norm($0) == norm(ENVIRON["T"])) found = 1 }
+        { sub(/^([^|]*\|){4}/, ""); if (norm($0) == norm(ENVIRON["T"])) found = 1 }
         END { exit !found }' <<<"$issues"
     then
         die "propose: an issue already has this title, nothing created"
+    fi
+    body+=$'\n\n'"<!-- audit-role: $role -->"
+    if [ -n "$dry" ]; then
+        # The body is indented: only a title line starts with "would create: ".
+        printf 'would create: %s\n%s\n\n' "$title" "$(sed 's/^/    /' <<<"$body")" >>"$dry" \
+            || die "propose: cannot write $dry"
+        echo "propose: dry run, nothing created: $title"
+        return 0
     fi
     url="$(gh_q issue create --repo "$REPO" --title "$title" --body "$body" --label proposed \
         --assignee @me --project "Nayla Game Engine")" && [ -n "$url" ] \

@@ -50,6 +50,15 @@ STUB
 cat >"$WORK/bin/claude" <<'STUB'
 #!/bin/bash
 printf '%s\n' "$@" >"$FIX/args"
+env | grep '^AUDIT_' >"$FIX/env"
+# What a session would file: one propose per title in $FIX/proposes.
+if [ -e "$FIX/proposes" ]; then
+    while IFS= read -r title; do
+        printf '## Acceptance\n- [ ] a. Proof: t\n\n## Dependencies\nNone\n' |
+            tools/factory propose "$title" - >>"$FIX/proposed" 2>&1
+        echo "$?" >>"$FIX/proposed"
+    done <"$FIX/proposes"
+fi
 pwd -P >"$FIX/cwd"
 git rev-parse HEAD >"$FIX/head"
 if [ -e "$FIX/hang" ]; then
@@ -73,26 +82,30 @@ printf '#!/bin/sh\nexit 0\n' >"$WORK/bin/cmake"
 chmod +x "$WORK"/bin/* || exit 1
 export PATH="$WORK/bin:$PATH" FACTORY_REPO=owner/repo GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
-unset CLAUDE_PID FACTORY_OWNER_PID FACTORY_ROOT
+unset CLAUDE_PID FACTORY_OWNER_PID FACTORY_ROOT AUDIT_ROLE AUDIT_DRY_RUN AUDIT_STATE_DIR AUDIT_TIMEOUT
+ROLES="qa security lead agent"
 
 fixtures() {
     FIX="$WORK/$1"; export FIX
     REPO="$FIX/repo" HOME="$FIX/home"; export HOME
+    export AUDIT_ROLE=qa
     mkdir -p "$HOME" "$FIX/tmp" && export TMPDIR="$FIX/tmp" &&
         git init -q --bare -b main "$FIX/origin.git" && git init -q -b main "$REPO" &&
-        mkdir -p "$REPO/tools" "$REPO/.claude/skills/audit-qa" &&
+        mkdir -p "$REPO/tools" "$REPO/.claude/skills" &&
         cp "$ROOT/tools/factory" "$ROOT/tools/audit" "$REPO/tools/" &&
-        cp "$ROOT/.claude/skills/audit-qa/SKILL.md" "$REPO/.claude/skills/audit-qa/" &&
+        cp -R "$ROOT"/.claude/skills/audit-* "$REPO/.claude/skills/" && cp "$ROOT/.claude/audit.md" "$REPO/.claude/" &&
         git -C "$REPO" add -A && git -C "$REPO" commit -qm i &&
         git -C "$REPO" remote add origin "$FIX/origin.git" && git -C "$REPO" push -q origin main || exit 1
     echo '[]' >"$FIX/issues.json"
     echo '[{"name":"proposed"}]' >"$FIX/labels.json"
 }
-# issue <number> <state> <title> [label]
+# issue <number> <state> <title> [label] [body]
 issue() {
-    jq -nc --argjson n "$1" --arg s "$2" --arg t "$3" --arg l "${4:-}" \
-        '{number: $n, state: $s, title: $t, labels: (if $l == "" then [] else [{name: $l}] end)}'
+    jq -nc --argjson n "$1" --arg s "$2" --arg t "$3" --arg l "${4:-}" --arg b "${5:-}" \
+        '{number: $n, state: $s, title: $t, body: $b, labels: (if $l == "" then [] else [{name: $l}] end)}'
 }
+# proposal <number> <role>: an open proposal of that role.
+proposal() { issue "$1" OPEN "p$1" proposed $'text\r\n\r\n<!-- audit-role: '"$2"$' -->\r'; }
 issues() { printf '%s\n' "$@" | jq -s . >"$FIX/issues.json"; }
 fail() { echo "  $*"; printf '%s\n' "${OUT:-}" | sed 's/^/    out: /'; return 1; }
 is() { [ "$RC" -eq "$1" ] || fail "$2: exit $RC, wanted $1"; }
@@ -139,6 +152,61 @@ propose_stops_at_the_cap() {
     factory propose --room; is 3 "no room" || return 1
     propose new; is 3 cap || return 1
     says "cap" && not_created cap
+}
+propose_cap_is_per_role() {
+    issues "$(proposal 1 qa)" "$(proposal 2 qa)" "$(proposal 3 qa)" "$(proposal 4 security)"
+    factory propose --room; is 3 "qa full" || return 1
+    AUDIT_ROLE=security factory propose --room; is 0 security || return 1
+    [ "$OUT" = 2 ] || { fail "security room is not 2"; return 1; }
+    AUDIT_ROLE=security propose new; is 0 "security files while qa is full"
+}
+# Proposals of the pilot carry no marker.
+propose_counts_an_unmarked_proposal_as_qa() {
+    issues "$(issue 1 OPEN a proposed)"
+    factory propose --room
+    [ "$OUT" = 2 ] || { fail "not counted for qa"; return 1; }
+    AUDIT_ROLE=lead factory propose --room
+    [ "$OUT" = 3 ] || fail "counted for lead"
+}
+# The marker propose appends wins over one the session wrote in the body.
+propose_marks_the_role_of_the_environment() {
+    export AUDIT_ROLE=lead
+    propose new "$BODY"$'\n## Review\n<!-- audit-role: qa -->\n'; is 0 create || return 1
+    OUT="$(tr '\0' '\n' <"$FIX/created")"
+    [ "$(grep '^<!-- audit-role' <<<"$OUT" | tail -n 1)" = '<!-- audit-role: lead -->' ] || { fail "marker"; return 1; }
+    issues "$(issue 1 OPEN a proposed $'<!-- audit-role: qa -->\n\n<!-- audit-role: lead -->')"
+    factory propose --room
+    [ "$OUT" = 2 ] || fail "the last marker does not decide"
+}
+propose_needs_the_role() {
+    local role
+    for role in '' 'q a' 'Qa'; do
+        AUDIT_ROLE="$role" propose new; is 2 "role '$role'" || return 1
+        says AUDIT_ROLE && not_created "role '$role'" || return 1
+        AUDIT_ROLE="$role" factory propose --room; is 2 "room, role '$role'" || return 1
+    done
+}
+propose_refuses_a_title_of_another_role() {
+    issues "$(proposal 1 security)"
+    propose P1; is 2 "title of another role" || return 1
+    says 'already has this title' && not_created duplicate
+}
+propose_dry_run_creates_nothing() {
+    export AUDIT_DRY_RUN="$FIX/dry"
+    echo '[]' >"$FIX/labels.json"
+    factory propose --room; is 0 "room without the label" || return 1
+    [ "$OUT" = 3 ] || { fail "room is not 3"; return 1; }
+    propose 'first' ''; is 2 "bad body" || return 1
+    propose 'first'; is 0 dry || return 1
+    says 'dry run' && not_created dry || return 1
+    OUT="$(cat "$FIX/dry")"
+    says 'would create: first' && says 'Proof: test t' && says 'audit-role: qa' || return 1
+    propose 'First'; is 2 "same title twice" || return 1
+    propose second; is 0 second || return 1
+    propose third; is 0 third || return 1
+    propose fourth; is 3 "the cap counts dry proposals" || return 1
+    factory propose --room; is 3 "no room" || return 1
+    not_created "dry run"
 }
 propose_refuses_a_known_title() {
     issues "$(issue 1 CLOSED 'Fix the Leak')"
@@ -205,7 +273,7 @@ propose_refuses_while_the_lock_is_held() {
     return "$rc"
 }
 
-sha_file() { echo "$REPO/.git/audit/qa.sha"; }
+sha_file() { echo "$REPO/.git/audit/${1:-qa}.sha"; }
 clean() {
     [ "$(git -C "$REPO" worktree list | wc -l | tr -d ' ')" = 1 ] || { fail "$1: worktree left"; return 1; }
     [ -z "$(ls "$TMPDIR")" ] || { OUT="$(ls "$TMPDIR")"; fail "$1: temp files left"; return 1; }
@@ -230,29 +298,114 @@ audit_runs_origin_main_in_its_own_worktree() {
 # The values of $1: what follows it up to the next flag.
 values() { awk -v f="$1" '/^--/ { on = ($0 == f); next } on' "$FIX/args"; }
 audit_is_least_privilege() {
+    local role flag want got a
+    for role in $ROLES; do
+        audit --force "$role"; is 0 "$role" || return 1
+        for flag in --permission-mode=dontAsk --setting-sources=project --tools=Read,Grep,Glob,Bash --model=sonnet; do
+            want="${flag#*=}" flag="${flag%%=*}"
+            got="$(values "$flag")"
+            [ "$got" = "$want" ] && [ "$(grep -cxF -- "$flag" "$FIX/args")" = 1 ] ||
+                { fail "$role: $flag is '$got', wanted '$want' once"; return 1; }
+        done
+        has "/audit-$role" && has --strict-mcp-config || return 1
+        want=$'Read(./**)\nBash(tools/factory issues)\nBash(tools/factory issue *)\nBash(tools/factory rule *)\nBash(tools/factory propose *)'
+        [ "$role" != agent ] || want+=$'\nBash(tools/factory usage *)'
+        got="$(values --allowedTools)"
+        [ "$got" = "$want" ] || { OUT="$got"; fail "$role: the allow list changed"; return 1; }
+        got="$(values --disallowedTools)"
+        for a in Edit Write NotebookEdit 'mcp__*' 'Bash(git *)' 'Bash(gh *)' 'Bash(tools/factory prove *)'; do
+            grep -qxF -- "$a" <<<"$got" || { OUT="$got"; fail "$role: '$a' is not denied"; return 1; }
+        done
+        if [ "$role" = agent ]; then
+            ! grep -qF 'factory usage' <<<"$got" || { fail "usage is denied to agent"; return 1; }
+        else
+            grep -qxF 'Bash(tools/factory usage *)' <<<"$got" || { OUT="$got"; fail "$role: usage is not denied"; return 1; }
+        fi
+        ! grep -qE -- '^--(dangerously|allow-dangerously|add-dir|settings)' "$FIX/args" ||
+            { fail "$role: a flag widens the session"; return 1; }
+    done
+}
+audit_sets_the_role_and_no_dry_run() {
+    AUDIT_ROLE=qa AUDIT_DRY_RUN="$FIX/inherited" audit security; is 0 run || return 1
+    OUT="$(cat "$FIX/env")"
+    grep -qx 'AUDIT_ROLE=security' "$FIX/env" || { fail "role not set"; return 1; }
+    grep -qx 'AUDIT_DRY_RUN=' "$FIX/env" || fail "an inherited dry run reached the session"
+}
+audit_every_role_has_a_skill() {
+    local role
+    for role in $ROLES; do
+        OUT="$(cat "$ROOT/.claude/skills/audit-$role/SKILL.md" 2>&1)"
+        says "name: audit-$role" && says 'disable-model-invocation: true' && says '.claude/audit.md' || return 1
+    done
+    OUT="$(cat "$ROOT/.claude/audit.md")"
+    says 'audit: done' || return 1
+    audit nope; is 2 "unknown role" && says "roles: $ROLES)"
+}
+audit_cap_of_one_role_does_not_stop_another() {
+    issues "$(proposal 1 qa)" "$(proposal 2 qa)" "$(proposal 3 qa)"
+    audit qa; is 0 "qa full" || return 1
+    says cap && not_ran cap || return 1
+    audit security; is 0 security || return 1
+    ran security
+}
+audit_dry_run_records_and_creates_nothing() {
+    echo '[]' >"$FIX/labels.json"
+    printf 'one\ntwo\n' >"$FIX/proposes"
+    audit --dry-run lead; is 0 dry || return 1
+    ran dry && clean dry && not_created dry || return 1
+    [ ! -e "$(sha_file lead)" ] || { fail "sha recorded"; return 1; }
+    OUT="$(cat "$REPO"/.git/audit-logs/*-lead.log)"
+    says 'audit: done' && says 'would create: one' && says 'would create: two' && says 'audit-role: lead' || return 1
+    [ -z "$(ls "$REPO"/.git/audit-logs/*.proposals 2>/dev/null)" ] || fail "proposals file left"
+}
+# The session runs origin/main's factory: one that knows no dry run would create.
+audit_dry_run_needs_a_factory_that_knows_it() {
+    sed 's/AUDIT_DRY_RUN/OTHER/g' "$ROOT/tools/factory" >"$REPO/tools/factory" &&
+        git -C "$REPO" commit -qam old && git -C "$REPO" push -q origin main &&
+        cp "$ROOT/tools/factory" "$REPO/tools/factory" || return 1
+    audit --dry-run qa; is 2 "old factory" || return 1
+    says 'knows no dry run' && not_ran "old factory" || return 1
+    audit qa; is 0 "a real run does not need it"
+}
+audit_failed_dry_run_keeps_the_proposals() {
+    echo one >"$FIX/proposes"
+    echo 1 >"$FIX/exit"
+    audit --dry-run qa; is 1 failed || return 1
+    OUT="$(cat "$REPO"/.git/audit-logs/*-qa.log)"
+    says 'would create: one'
+}
+audit_force_ignores_an_unchanged_main() {
+    audit qa; is 0 first || return 1
+    rm "${FIX:?}/args"
+    audit --force qa; is 0 forced || return 1
+    ran forced || return 1
+    rm "${FIX:?}/args"
+    audit --dry-run qa; is 0 "dry without force" || return 1
+    says unchanged && not_ran unchanged || return 1
+    audit --dry-run --force qa; is 0 "dry forced" || return 1
+    ran "dry forced"
+}
+# What a CI runner needs: Linux, and a state directory it can cache.
+audit_takes_the_state_directory_from_the_environment() {
+    echo Linux >"$FIX/os"
+    export AUDIT_STATE_DIR="$FIX/cache/state"
     audit qa; is 0 run || return 1
-    local flag want got
-    for flag in --permission-mode=dontAsk --setting-sources=project --tools=Read,Grep,Glob,Bash --model=sonnet; do
-        want="${flag#*=}" flag="${flag%%=*}"
-        got="$(values "$flag")"
-        [ "$got" = "$want" ] && [ "$(grep -cxF -- "$flag" "$FIX/args")" = 1 ] ||
-            { fail "$flag is '$got', wanted '$want' once"; return 1; }
-    done
-    has /audit-qa && has --strict-mcp-config || return 1
-    want=$'Read(./**)\nBash(tools/factory issues)\nBash(tools/factory issue *)\nBash(tools/factory rule *)\nBash(tools/factory propose *)'
-    got="$(values --allowedTools)"
-    [ "$got" = "$want" ] || { OUT="$got"; fail "the allow list changed"; return 1; }
-    local a
-    got="$(values --disallowedTools)"
-    for a in Edit Write NotebookEdit 'mcp__*' 'Bash(git *)' 'Bash(gh *)' 'Bash(tools/factory prove *)'; do
-        grep -qxF -- "$a" <<<"$got" || { OUT="$got"; fail "'$a' is not denied"; return 1; }
-    done
-    ! grep -qE -- '^--(dangerously|allow-dangerously|add-dir|settings)' "$FIX/args" || fail "a flag widens the session"
+    [ "$(cat "$AUDIT_STATE_DIR/qa.sha")" = "$(git -C "$REPO" rev-parse origin/main)" ] || { fail "sha not there"; return 1; }
+    [ ! -e "$(sha_file)" ] || { fail "sha in the git directory too"; return 1; }
+    rm "${FIX:?}/args"
+    audit qa; is 0 "second run" || return 1
+    says unchanged && not_ran unchanged
 }
 # A command that .claude/settings.json allows and the audit does not need is
 # denied: a new allow rule there must not reach the audit.
 audit_denies_what_the_project_allows() {
-    audit qa; is 0 run || return 1
+    local role
+    for role in $ROLES; do
+        audit --force "$role"; is 0 "$role" || return 1
+        denies_the_rest || return 1
+    done
+}
+denies_the_rest() {
     local rule cmd deny ok n=0
     values --allowedTools >"$FIX/allowed"
     values --disallowedTools >"$FIX/denied"
@@ -352,7 +505,8 @@ audit_needs_origin_and_skill() {
 }
 audit_usage_errors() {
     local a
-    for a in '' nope 'qa qa' --install '--install nope' '--bogus qa'; do
+    for a in '' nope 'qa qa' --install '--install nope' '--bogus qa' --dry-run '--install --dry-run qa' \
+        '--uninstall --force qa' '--install --uninstall qa' 'qa --force'; do
         # shellcheck disable=SC2086 # split on purpose
         audit $a; is 2 "'$a'" || return 1
         says 'usage:' || return 1
@@ -380,6 +534,16 @@ install_writes_a_weekly_launch_agent() {
     [ ! -e "$(plist)" ] || { fail "plist left"; return 1; }
     grep -q "^bootout gui/$(id -u)/com.nayla.audit-qa\$" "$FIX/launchctl" || { fail "not unloaded"; return 1; }
     audit --uninstall qa; is 0 "uninstall twice"
+}
+# One lock serves every audit: two at the same hour would skip one.
+install_gives_each_role_its_own_day() {
+    local role day=0
+    for role in $ROLES; do
+        day=$((day + 1))
+        audit --install "$role"; is 0 "$role" || return 1
+        OUT="$(cat "$HOME/Library/LaunchAgents/com.nayla.audit-$role.plist")" || return 1
+        says "<key>Weekday</key><integer>$day</integer>" || return 1
+    done
 }
 install_refuses_other_hosts() {
     echo Linux >"$FIX/os"

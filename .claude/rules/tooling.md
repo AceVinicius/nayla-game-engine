@@ -24,6 +24,8 @@ Use `tools/factory` for routine operations:
 
 `tools/audit <role>` (`--install`/`--uninstall`: weekly macOS LaunchAgent, owner runs it): a read-only headless session on origin/main, stopped after an hour (`AUDIT_TIMEOUT` seconds); needs the label `proposed` (`gh label create proposed`); skips if main is unchanged, the cap is reached or an audit runs. Logs in `.git/audit-logs/`.
 
+`tools/audit [--dry-run] [--force] <role>` (`qa`, `security`, `lead`, `agent`): a propose-only session on `origin/main`, least privilege; only `agent` may run `usage`. `--dry-run` creates nothing, records nothing and needs no label; `--force` runs on an unchanged `main`. `--install <role>`: weekly, macOS. `AUDIT_STATE_DIR` moves the recorded commits (CI: `docs/audit-github-actions.md`). `propose` takes the role from `AUDIT_ROLE`, set by `tools/audit`; 3 open proposals per role.
+
 `tools/queue [-j N] [max-sessions]` (the owner runs it): logs in `.git/queue-logs/`. It keeps open PRs up to date with `main`; an updated PR needs a new second review.
 
 The repository is public. Trusted: the owner, and Copilot (exact login) for reviews and comments. `issue`, `pr-comments` and `pr-wait` print no other user's text, only a count.
