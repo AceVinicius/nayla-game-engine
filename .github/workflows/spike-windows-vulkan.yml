@@ -130,8 +130,34 @@ jobs:
           grep -E '^set\(CMAKE_C_COMPILER(_ID|_VERSION)? ' build/CMakeFiles/*/CMakeCCompiler.cmake | tr -d '\r'
           exit "$status"
 
+      # The smallest change tried for the C2099 errors: in the ImageUse
+      # initializers only, write the value of each 64-bit flag constant instead
+      # of its name (a static const variable is not a constant expression in C).
+      - name: Build with the trial fix for command.c, warnings as errors
+        id: fixed
+        if: ${{ !cancelled() }}
+        run: |
+          python - <<'EOF'
+          import os, pathlib, re
+          header = pathlib.Path(os.environ["VULKAN_SDK"], "Include/vulkan/vulkan_core.h").read_text()
+          values = dict(re.findall(r"static const Vk\w+Bits2 (VK_\w+_2_\w+) = (\w+);", header))
+          source = pathlib.Path("src/gpu/vulkan/command.c")
+          head, rest = source.read_text().split("static void image_barrier", 1)
+          head, count = re.subn(r"VK_(?:PIPELINE_STAGE|ACCESS)_2_\w+", lambda m: values[m[0]], head)
+          source.write_text(head + "static void image_barrier" + rest)
+          print(f"command.c: {count} flag names replaced by their values")
+          EOF
+          git diff --stat
+          status=0
+          for config in Debug Release; do
+            cmake --build build --config "$config" --parallel 2>&1 | tee "$RUNNER_TEMP/build-$config.log" || status=1
+            echo "--- $config: compiler and linker diagnostics"
+            grep -E '(warning|error) [A-Z]+[0-9]+' "$RUNNER_TEMP/build-$config.log" | sort -u || echo "(none)"
+          done
+          exit "$status"
+
       - name: Build without warnings as errors (only if the step above failed)
-        if: ${{ !cancelled() && steps.build.outcome == 'failure' }}
+        if: ${{ !cancelled() && steps.fixed.outcome == 'failure' }}
         run: |
           cmake -S . -B build -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF
           for config in Debug Release; do
@@ -187,7 +213,7 @@ jobs:
           build-probe/Release/probe.exe integrity
           build/tests/gpu/Debug/test_gpu_instance.exe
 
-      - name: Tests, unmodified (Debug, Release)
+      - name: Tests with the command.c fix only (Debug, Release)
         if: ${{ !cancelled() }}
         run: |
           status=0
@@ -259,20 +285,25 @@ jobs:
             grep -aE 'native window type|window-conformance|Test not available|tests passed|No tests' "$RUNNER_TEMP/wc.log" || true
             echo "=> exit $status"
           }
+          mkdir -p "$RUNNER_TEMP/wc"
+          with_config="$RUNNER_TEMP/wc/config.sh"
+          both="$RUNNER_TEMP/wc/both.sh"
+          # shellcheck disable=SC2016 # sed gets the text as it is
+          sed 's/ctest --test-dir "\$1"/& -C Debug/' tools/ci/window-conformance.sh > "$with_config"
+          # shellcheck disable=SC2016 # sed gets the text as it is
+          sed 's/2>&1)" || status=\$?/2>\&1 | tr -d "\\r")" || status=$?/' "$with_config" > "$both"
+          echo "--- the changed lines"
+          grep -n 'ctest --test-dir' "$with_config" "$both"
           echo "--- unmodified"
           run tools/ci/window-conformance.sh build WIN32
-          echo "--- with CTEST_CONFIGURATION_TYPE=Debug"
-          export CTEST_CONFIGURATION_TYPE=Debug
-          run tools/ci/window-conformance.sh build WIN32
-          echo "--- with it, expecting the wrong type (must fail)"
-          run tools/ci/window-conformance.sh build X11
+          echo "--- with -C Debug added to its ctest call"
+          run bash "$with_config" build WIN32
           echo "--- bytes of the line ctest prints"
-          ctest --test-dir build -R '^contract/platform_window$' -V | grep -a -m1 'native window type' | od -c
-          echo "--- a copy that strips carriage returns"
-          mkdir -p "$RUNNER_TEMP/wc"
-          sed 's/2>&1)" || status=\$?/2>\&1 | tr -d "\\r")" || status=$?/' tools/ci/window-conformance.sh > "$RUNNER_TEMP/wc/w.sh"
-          grep -n 'tr -d' "$RUNNER_TEMP/wc/w.sh"
-          run bash "$RUNNER_TEMP/wc/w.sh" build WIN32
+          ctest --test-dir build -C Debug -R '^contract/platform_window$' -V | grep -a -m1 'native window type' | od -c
+          echo "--- with -C Debug and carriage returns stripped"
+          run bash "$both" build WIN32
+          echo "--- the same, expecting the wrong type (must fail)"
+          run bash "$both" build X11
 
       - name: Present probe, no present fence
         if: ${{ !cancelled() }}

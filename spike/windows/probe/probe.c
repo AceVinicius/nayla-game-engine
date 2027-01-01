@@ -110,14 +110,18 @@ static LRESULT CALLBACK window_proc(HWND h, UINT message, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, message, w, l);
 }
 
+static void drain(void) {
+    MSG message;
+    while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+}
+
 static void pump(DWORD ms) {
     const double end = now_ms() + ms;
     do {
-        MSG message;
-        while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
-        }
+        drain();
         Sleep(1);
     } while (now_ms() < end);
 }
@@ -361,7 +365,7 @@ static void frames(const char *when) {
           fenced = {.call = "present fence wait"};
     const double begin = now_ms();
     for (int frame = 0; frame < FRAMES; frame++) {
-        pump(0);
+        drain(); /* no sleep: frames go back to back, so a full queue would block */
         uint32_t index = 0;
         double start = now_ms();
         const VkResult got = vkAcquireNextImageKHR(device, swapchain, BOUND_NS, acquired, VK_NULL_HANDLE, &index);
@@ -496,7 +500,13 @@ int main(int argc, char **argv) {
     configure("shrunk, reconfigured");
     frames("shrunk, reconfigured");
 
-    cover = CreateWindowExW(WS_EX_TOPMOST, L"probe", L"cover", WS_POPUP, 0, 0, GetSystemMetrics(SM_CXSCREEN),
+    /* Painted black, so the pixel read below tells whether it hides the window. */
+    const WNDCLASSW cover_class = {.lpfnWndProc = DefWindowProcW,
+                                   .hInstance = window_class.hInstance,
+                                   .hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH),
+                                   .lpszClassName = L"cover"};
+    RegisterClassW(&cover_class);
+    cover = CreateWindowExW(WS_EX_TOPMOST, L"cover", L"cover", WS_POPUP, 0, 0, GetSystemMetrics(SM_CXSCREEN),
                             GetSystemMetrics(SM_CYSCREEN), NULL, NULL, window_class.hInstance, NULL);
     ShowWindow(cover, SW_SHOWNORMAL);
     SetWindowPos(cover, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
