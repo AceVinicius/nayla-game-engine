@@ -51,7 +51,10 @@ add_subdirectory(src)
 add_subdirectory(tests)
 
 # Main executable
-add_executable(nayla_game_engine main.c)
+add_executable(nayla_game_engine main.c shaders/triangle_spv.c)
 nayla_target_warnings(nayla_game_engine)
-# PLATFORM-093: only executables link engine_platform (the selected backend).
-target_link_libraries(nayla_game_engine PRIVATE engine_core engine_platform)
+# MSVC deprecates getenv (C4996) for a Microsoft-only *_s function.
+target_compile_definitions(nayla_game_engine PRIVATE $<$<C_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
+# PLATFORM-093, ADR-013 Decision 4: only executables link the platform and GPU
+# backends. engine_gpu comes first: it uses the platform's native window record.
+target_link_libraries(nayla_game_engine PRIVATE engine_core engine_gpu engine_platform)

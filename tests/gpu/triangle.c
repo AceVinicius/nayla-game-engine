@@ -7,7 +7,7 @@
 #include "tests/gpu/gpu_test.h"
 #include "tests/gpu/tracker.h"
 
-#include "tests/gpu/shaders/triangle_spv.h"
+#include "shaders/triangle_spv.h"
 
 #define COUNT(a) (sizeof(a) / sizeof((a)[0]))
 

@@ -11,7 +11,7 @@
 #include "tests/gpu/gpu_test.h"
 #include "tests/gpu/tracker.h"
 
-#include "tests/gpu/shaders/triangle_spv.h"
+#include "shaders/triangle_spv.h"
 
 #define LAZY      VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT
 #define LOCAL     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT

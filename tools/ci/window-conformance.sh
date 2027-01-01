@@ -3,16 +3,18 @@
 # type, printing its output, and fails unless its windows had the expected native
 # type: a run that fell back to, or was not forced onto, another window system
 # must not pass.
-# usage: window-conformance.sh <build-dir> <native type, e.g. WAYLAND or X11> [test regex]
+# usage: window-conformance.sh <build-dir> <native type, e.g. WAYLAND or X11> [test regex [prefix]]
+# prefix: what the line ends with before the type; the application logs
+# "surface created: ".
 set -uo pipefail
 
-[ $# -eq 2 ] || [ $# -eq 3 ] || { echo "usage: window-conformance.sh <build-dir> <native type> [test regex]" >&2; exit 2; }
+[ $# -ge 2 ] && [ $# -le 4 ] || { echo "usage: window-conformance.sh <build-dir> <native type> [test regex [prefix]]" >&2; exit 2; }
 status=0
 output="$(ctest --test-dir "$1" -R "${3:-^contract/platform_window$}" -V 2>&1)" || status=$?
 printf '%s\n' "$output"
 [ "$status" -eq 0 ] || exit "$status"
 
-if ! grep -qE "native window type: $2\$" <<<"$output"; then
+if ! grep -qE "${4:-native window type: }$2\$" <<<"$output"; then
   echo "window-conformance: FAIL: the run did not report native window type $2" >&2
   exit 1
 fi

@@ -39,15 +39,15 @@ All code is C (built as C23; the build also compiles the foundation, core, rende
 
 ### Application
 - **Location**: `main.c`
-- **Target**: `nayla_game_engine`, linking `engine_core` and `engine_platform`
-- **State**: opens a window and runs the event loop. It does not use the GPU API yet (#114).
+- **Target**: `nayla_game_engine`, linking `engine_core`, `engine_gpu` and `engine_platform`
+- **State**: opens a window, runs the event loop and presents a triangle through the GPU API. Where no GPU can present (the `none` backend), the window and the loop remain. `NAYLA_FRAME_LIMIT` ends a run after that many frames (see `main.c`).
 
 ## Dependency Direction
 
 What each target links today (`→` means "links"):
 
 ```
-nayla_game_engine       → engine_core, engine_platform
+nayla_game_engine       → engine_core, engine_gpu, engine_platform
 engine_core             → engine_foundation
 engine_renderer         → engine_foundation, engine_gpu_api
 engine_platform_api     → engine_foundation
