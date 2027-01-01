@@ -232,7 +232,7 @@ if (fb_width == 0 || fb_height == 0) platform_wait_events(platform, IDLE_NS);   
 else                                 platform_pump_events(platform);            /* present paces */
 ```
 
-On Wayland with xdg-shell v6, a fully occluded window is `suspended` and reports `0 × 0` (PLATFORM-042), so the idle wait paces it (ADR-012 Decision 3). On Win32, Cocoa, X11, and Wayland without v6, a window that is hidden but not minimized (occluded) keeps a non-zero framebuffer, so this amendment does not pace it; pacing it is the GPU contract's job, as an occluded or skipped present result (#45). `IDLE_NS` and `TICK_NS` are the application's constants, not contract. The values chosen in #45 are 100 ms idle and 16.7 ms pre-GPU tick.
+On Wayland with xdg-shell v6, a fully occluded window is `suspended` and reports `0 × 0` (PLATFORM-042), so the idle wait paces it (ADR-012 Decision 3). On Win32, Cocoa, X11, and Wayland without v6, a window that is hidden but not minimized (occluded) keeps a non-zero framebuffer, so this amendment does not pace it; pacing it is the GPU contract's job (GPU-085, GPU-086, GPU-088). `IDLE_NS` and `TICK_NS` are the application's constants, not contract. The values chosen in #45 are 100 ms idle and 16.7 ms pre-GPU tick.
 
 ---
 
