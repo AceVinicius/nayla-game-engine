@@ -73,9 +73,9 @@ static int records(GpuInstance *instance) {
 
 /* GPU-070: a complete record of a type whose extension the driver lacks. */
 static int driver_lacks(GpuInstance *instance) {
-    const bool xlib = instance->xlib_surface, wayland = instance->wayland_surface;
-    instance->xlib_surface = false;
-    instance->wayland_surface = false;
+    const GpuVkSurfaceSystem *systems[GPU_VK_SURFACE_TYPE_COUNT];
+    memcpy(systems, instance->surface_systems, sizeof systems);
+    memset(instance->surface_systems, 0, sizeof instance->surface_systems);
     const Case cases[] = {
         {"X11 the driver lacks", {PLATFORM_NATIVE_WINDOW_X11, FAKE, NULL, 1}, ENGINE_RESULT_NOT_SUPPORTED},
         {"WAYLAND the driver lacks", {PLATFORM_NATIVE_WINDOW_WAYLAND, FAKE, FAKE, 0}, ENGINE_RESULT_NOT_SUPPORTED},
@@ -84,8 +84,7 @@ static int driver_lacks(GpuInstance *instance) {
     for (size_t i = 0; status == 0 && i < sizeof cases / sizeof cases[0]; i++) {
         status = refused(instance, &cases[i]);
     }
-    instance->xlib_surface = xlib;
-    instance->wayland_surface = wayland;
+    memcpy(instance->surface_systems, systems, sizeof systems);
     return status;
 }
 

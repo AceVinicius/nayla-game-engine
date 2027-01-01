@@ -32,42 +32,34 @@ static bool record_is_complete(const PlatformNativeWindow *native) {
     }
 }
 
-/* Whether this backend and driver can make a surface of the record's type. */
-static bool type_is_usable(const GpuInstance *instance, int32_t type) {
-#ifdef NAYLA_GPU_VK_LINUX_SURFACES
-    return (type == PLATFORM_NATIVE_WINDOW_X11 && instance->xlib_surface) ||
-           (type == PLATFORM_NATIVE_WINDOW_WAYLAND && instance->wayland_surface);
-#else
-    (void)instance;
-    (void)type;
-    return false;
-#endif
+/* The window system that serves the record's type, or NULL: this backend or the
+ * installed driver lacks it. */
+static const GpuVkSurfaceSystem *usable_system(const GpuInstance *instance, int32_t window_type) {
+    for (size_t i = 0; i < GPU_VK_SURFACE_TYPE_COUNT; i++) {
+        const GpuVkSurfaceSystem *system = instance->surface_systems[i];
+        if (system && system->window_type == window_type) {
+            return system;
+        }
+    }
+    return NULL;
 }
 
-/* Fills `surface->vk` and, on Wayland, its pacing. */
+/* Fills `surface->vk` and what its window system holds beside it. */
 static EngineResult create_native(GpuSurface *surface, const PlatformNativeWindow *native) {
-#ifdef NAYLA_GPU_VK_LINUX_SURFACES
     const GpuInstance *instance = surface->instance;
-    const bool wayland = native->type == PLATFORM_NATIVE_WINDOW_WAYLAND;
-    surface->type = wayland ? GPU_VK_SURFACE_WAYLAND : GPU_VK_SURFACE_X11;
+    const GpuVkSurfaceSystem *system = surface->system;
     const VkResult driver =
-        wayland ? gpu_vk_wayland_surface_create(instance->vk, native->display, native->window, &surface->vk)
-                : gpu_vk_x11_surface_create(instance->vk, native->display, native->window_id, &surface->vk);
+        system->create(instance->vk, native->display, native->window, native->window_id, &surface->vk);
     if (driver != VK_SUCCESS) {
         ENGINE_LOG_ERROR(instance->logger, "Gpu", "surface creation failed: %s (%d)", gpu_vk_result_name(driver),
                          (int)driver);
         return gpu_vk_driver_result(driver);
     }
-    if (wayland && !gpu_vk_wayland_pacing_init(&surface->pacing, native->display, native->window)) {
+    if (system->attach && !system->attach(surface, native->display, native->window)) {
         vkDestroySurfaceKHR(instance->vk, surface->vk, NULL);
         return ENGINE_RESULT_OUT_OF_MEMORY;
     }
     return ENGINE_RESULT_SUCCESS;
-#else
-    (void)surface;
-    (void)native;
-    return ENGINE_RESULT_NOT_SUPPORTED;
-#endif
 }
 
 EngineResult gpu_surface_create(GpuSurface **out, GpuInstance *instance, const EngineAllocator *allocator,
@@ -92,7 +84,8 @@ EngineResult gpu_surface_create(GpuSurface **out, GpuInstance *instance, const E
             return ENGINE_RESULT_INVALID_STATE;
         }
     }
-    if (!type_is_usable(instance, native.type)) {
+    const GpuVkSurfaceSystem *system = usable_system(instance, native.type);
+    if (!system) {
         ENGINE_LOG_WARN(instance->logger, "Gpu", "no surface for native window type %d: the backend or driver lacks it",
                         (int)native.type);
         return ENGINE_RESULT_NOT_SUPPORTED;
@@ -107,6 +100,8 @@ EngineResult gpu_surface_create(GpuSurface **out, GpuInstance *instance, const E
     surface->instance = instance;
     surface->allocator = allocator;
     surface->window = window;
+    surface->type = system->type;
+    surface->system = system;
     result = create_native(surface, &native);
     gpu_vk_messages_flush(&instance->messages, instance->logger);
     if (result != ENGINE_RESULT_SUCCESS) {
@@ -115,8 +110,7 @@ EngineResult gpu_surface_create(GpuSurface **out, GpuInstance *instance, const E
     }
     surface->next = instance->surfaces;
     instance->surfaces = surface;
-    ENGINE_LOG_INFO(instance->logger, "Gpu", "surface created: %s",
-                    surface->type == GPU_VK_SURFACE_WAYLAND ? "WAYLAND" : "X11");
+    ENGINE_LOG_INFO(instance->logger, "Gpu", "surface created: %s", system->name);
     *out = surface;
     return ENGINE_RESULT_SUCCESS;
 }
@@ -137,11 +131,9 @@ void gpu_surface_destroy(GpuSurface *surface) {
     if (*link) {
         *link = surface->next;
     }
-#ifdef NAYLA_GPU_VK_LINUX_SURFACES
-    if (surface->type == GPU_VK_SURFACE_WAYLAND) {
-        gpu_vk_wayland_pacing_destroy(&surface->pacing);
+    if (surface->system->detach) {
+        surface->system->detach(surface);
     }
-#endif
     vkDestroySurfaceKHR(instance->vk, surface->vk, NULL);
     gpu_vk_messages_flush(&instance->messages, instance->logger);
     engine_free(surface->allocator, surface);

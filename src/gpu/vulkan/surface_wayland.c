@@ -5,6 +5,7 @@
 #define _POSIX_C_SOURCE 200809L /* clock_gettime, poll */
 
 #include "src/gpu/vulkan/surface.h"
+#include "src/platform/native.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -17,11 +18,12 @@
 
 #define MS_NS 1000000u
 
-VkResult gpu_vk_wayland_surface_create(VkInstance instance, void *display, void *surface, VkSurfaceKHR *out) {
+static VkResult create(VkInstance instance, void *display, void *window, uint64_t window_id, VkSurfaceKHR *out) {
+    (void)window_id;
     const VkWaylandSurfaceCreateInfoKHR info = {
         .sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR,
         .display = display,
-        .surface = surface,
+        .surface = window,
     };
     return vkCreateWaylandSurfaceKHR(instance, &info, NULL, out);
 }
@@ -156,3 +158,21 @@ bool gpu_vk_wayland_pacing_broken(const GpuVkWaylandPacing *pacing) {
     struct pollfd entry = {.fd = wl_display_get_fd(pacing->display), .events = 0, .revents = 0};
     return poll(&entry, 1, 0) > 0 && (entry.revents & (POLLERR | POLLHUP | POLLNVAL)) != 0;
 }
+
+static bool attach(GpuSurface *surface, void *display, void *window) {
+    return gpu_vk_wayland_pacing_init(&surface->pacing, display, window);
+}
+
+static void detach(GpuSurface *surface) {
+    gpu_vk_wayland_pacing_destroy(&surface->pacing);
+}
+
+const GpuVkSurfaceSystem gpu_vk_surface_wayland = {
+    .type = GPU_VK_SURFACE_WAYLAND,
+    .window_type = PLATFORM_NATIVE_WINDOW_WAYLAND,
+    .extension = VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME,
+    .name = "WAYLAND",
+    .create = create,
+    .attach = attach,
+    .detach = detach,
+};

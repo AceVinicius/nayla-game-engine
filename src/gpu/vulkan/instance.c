@@ -6,9 +6,18 @@
 #include "src/gpu/args.h"
 #include "src/gpu/vulkan/convert.h"
 #include "src/gpu/vulkan/instance.h"
-#include "src/gpu/vulkan/surface.h"
 
 #define VALIDATION_LAYER "VK_LAYER_KHRONOS_validation"
+/* Room for every other extension and one per window system. */
+#define MAX_EXTENSIONS 10
+
+/* The window systems of this build, from CMakeLists.txt as SURFACE(<type>)... */
+#define SURFACE(type) extern const GpuVkSurfaceSystem gpu_vk_surface_##type;
+NAYLA_GPU_VK_SURFACES
+#undef SURFACE
+#define SURFACE(type) &gpu_vk_surface_##type,
+static const GpuVkSurfaceSystem *const built_surfaces[] = {NAYLA_GPU_VK_SURFACES NULL};
+#undef SURFACE
 
 static VKAPI_ATTR VkBool32 VKAPI_CALL on_message(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
                                                  VkDebugUtilsMessageTypeFlagsEXT types,
@@ -57,10 +66,11 @@ static EngineResult find_extensions(GpuInstance *instance, bool *out_portability
     *out_debug_utils = gpu_vk_has_extension(items, count, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
     instance->surface_extension = gpu_vk_has_extension(items, count, VK_KHR_SURFACE_EXTENSION_NAME);
     /* Each window system's extension requires VK_KHR_surface. */
-    instance->xlib_surface =
-        instance->surface_extension && gpu_vk_has_extension(items, count, GPU_VK_XLIB_SURFACE_EXTENSION);
-    instance->wayland_surface =
-        instance->surface_extension && gpu_vk_has_extension(items, count, GPU_VK_WAYLAND_SURFACE_EXTENSION);
+    for (size_t i = 0; instance->surface_extension && built_surfaces[i]; i++) {
+        if (gpu_vk_has_extension(items, count, built_surfaces[i]->extension)) {
+            instance->surface_systems[built_surfaces[i]->type] = built_surfaces[i];
+        }
+    }
     /* gpu.md section 13: surface maintenance requires surface capabilities 2,
      * and both are enabled together. */
     if (instance->surface_extension &&
@@ -110,36 +120,34 @@ static EngineResult create_vk_instance(GpuInstance *instance, uint32_t flags) {
                                                  " or " VK_EXT_DEBUG_UTILS_EXTENSION_NAME " is missing");
     }
 
-    const char *extensions[8];
-    uint32_t extension_count = 0;
-    VkInstanceCreateFlags create_flags = 0;
-    if (instance->surface_extension) {
+    const struct {
+        bool enabled;
+        const char *name;
+    } others[] = {
         /* A device's swapchain extension requires it. */
-        extensions[extension_count++] = VK_KHR_SURFACE_EXTENSION_NAME;
+        {instance->surface_extension, VK_KHR_SURFACE_EXTENSION_NAME},
+        {instance->maintenance.surface_capabilities2, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME},
+        {instance->maintenance.surface_khr, GPU_VK_SURFACE_MAINTENANCE_KHR},
+        {instance->maintenance.surface_ext, GPU_VK_SURFACE_MAINTENANCE_EXT},
+        {portability, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME},
+        {validate, VK_EXT_DEBUG_UTILS_EXTENSION_NAME},
+    };
+    _Static_assert(sizeof others / sizeof others[0] + GPU_VK_SURFACE_TYPE_COUNT <= MAX_EXTENSIONS,
+                   "MAX_EXTENSIONS cannot hold every instance extension");
+    const char *extensions[MAX_EXTENSIONS];
+    uint32_t extension_count = 0;
+    for (size_t i = 0; i < sizeof others / sizeof others[0]; i++) {
+        if (others[i].enabled) {
+            extensions[extension_count++] = others[i].name;
+        }
     }
-    if (instance->xlib_surface) {
-        extensions[extension_count++] = GPU_VK_XLIB_SURFACE_EXTENSION;
+    for (size_t i = 0; i < GPU_VK_SURFACE_TYPE_COUNT; i++) {
+        if (instance->surface_systems[i]) {
+            extensions[extension_count++] = instance->surface_systems[i]->extension;
+        }
     }
-    if (instance->wayland_surface) {
-        extensions[extension_count++] = GPU_VK_WAYLAND_SURFACE_EXTENSION;
-    }
-    if (instance->maintenance.surface_capabilities2) {
-        extensions[extension_count++] = VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME;
-    }
-    if (instance->maintenance.surface_khr) {
-        extensions[extension_count++] = GPU_VK_SURFACE_MAINTENANCE_KHR;
-    }
-    if (instance->maintenance.surface_ext) {
-        extensions[extension_count++] = GPU_VK_SURFACE_MAINTENANCE_EXT;
-    }
-    if (portability) {
-        /* GPU-023: without it, portability drivers are filtered out. */
-        extensions[extension_count++] = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
-        create_flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
-    }
-    if (validate) {
-        extensions[extension_count++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
-    }
+    /* GPU-023: without it, portability drivers are filtered out. */
+    const VkInstanceCreateFlags create_flags = portability ? VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR : 0;
     const VkDebugUtilsMessengerCreateInfoEXT messenger_info = {
         .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
         .messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |

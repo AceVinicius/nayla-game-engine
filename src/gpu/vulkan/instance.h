@@ -7,6 +7,7 @@
 
 #include "src/gpu/api.h"
 #include "src/gpu/vulkan/messages.h"
+#include "src/gpu/vulkan/surface.h"
 #include "src/gpu/vulkan/swapchain_select.h"
 
 struct GpuAdapter {
@@ -27,8 +28,8 @@ struct GpuInstance {
     uint32_t adapter_count;
     uint32_t device_count; /* live children (GPU-014) */
     bool surface_extension; /* VK_KHR_surface is enabled: a swapchain may be */
-    bool xlib_surface; /* VK_KHR_xlib_surface is enabled */
-    bool wayland_surface; /* VK_KHR_wayland_surface is enabled */
+    /* By type: the window systems whose extension is enabled, else NULL. */
+    const GpuVkSurfaceSystem *surface_systems[GPU_VK_SURFACE_TYPE_COUNT];
     GpuVkMaintenanceRecord maintenance; /* the instance's fields: what is enabled */
     GpuSurface *surfaces; /* live children (GPU-014, GPU-070); see surface.h */
     GpuVkMessages messages;
