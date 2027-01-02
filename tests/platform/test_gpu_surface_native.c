@@ -82,9 +82,7 @@ static int driver_lacks(GpuInstance *instance) {
      * is passed as the void * of memcpy or memset. */
     for (size_t i = 0; i < GPU_VK_SURFACE_TYPE_COUNT; i++) {
         systems[i] = instance->surface_systems[i];
-        if (i != GPU_VK_SURFACE_WIN32) {
-            instance->surface_systems[i] = NULL;
-        }
+        instance->surface_systems[i] = NULL;
     }
     const Case cases[] = {
         {"X11 the driver lacks", {PLATFORM_NATIVE_WINDOW_X11, FAKE, NULL, 1}, ENGINE_RESULT_NOT_SUPPORTED},
