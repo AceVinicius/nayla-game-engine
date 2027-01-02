@@ -8,8 +8,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  CMAKE_VERSION: "4.5.1"
-  NINJA_VERSION: "1.13.2"
   # The digest is the linux_amd64 line of the release's checksums file:
   # https://github.com/rhysd/actionlint/releases/tag/v1.7.12
   ACTIONLINT_VERSION: "1.7.12"
@@ -71,12 +69,13 @@ jobs:
     steps: &ubuntu_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The project requires a recent CMake (see CMakeLists.txt).
+      # The project requires a recent CMake (see CMakeLists.txt). Versions and
+      # digests: tools/ci/requirements.txt.
       - &install_cmake
         name: Install CMake and Ninja
         run: |
           python3 -m venv "$RUNNER_TEMP/tools"
-          "$RUNNER_TEMP/tools/bin/pip" install "cmake==$CMAKE_VERSION" "ninja==$NINJA_VERSION"
+          "$RUNNER_TEMP/tools/bin/pip" install --require-hashes -r tools/ci/requirements.txt
           echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
 
       # Linux backend build dependencies (ADR-012 follow-up 2): pkg-config finds
@@ -172,7 +171,7 @@ jobs:
       - name: Install CMake and Ninja
         run: |
           python3 -m venv "$RUNNER_TEMP/tools"
-          "$RUNNER_TEMP/tools/bin/pip" install "cmake==$CMAKE_VERSION" "ninja==$NINJA_VERSION"
+          "$RUNNER_TEMP/tools/bin/pip" install --require-hashes -r tools/ci/requirements.txt
           echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
 
       # Linux backend build dependencies (ADR-012 follow-up 2); see ubuntu-debug.
@@ -263,7 +262,7 @@ jobs:
       - name: Install CMake and Ninja
         run: |
           python3 -m venv "$RUNNER_TEMP/tools"
-          "$RUNNER_TEMP/tools/bin/pip" install "cmake==$CMAKE_VERSION" "ninja==$NINJA_VERSION"
+          "$RUNNER_TEMP/tools/bin/pip" install --require-hashes -r tools/ci/requirements.txt
           echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
 
       - name: Build and test (Debug, Release, sanitize)
@@ -344,7 +343,7 @@ jobs:
         name: Install CMake
         run: |
           python -m venv "$RUNNER_TEMP/tools"
-          "$RUNNER_TEMP/tools/Scripts/pip" install "cmake==$CMAKE_VERSION"
+          "$RUNNER_TEMP/tools/Scripts/pip" install --require-hashes -r tools/ci/requirements.txt
           cygpath -w "$RUNNER_TEMP/tools/Scripts" >> "$GITHUB_PATH"
 
       - name: Configure

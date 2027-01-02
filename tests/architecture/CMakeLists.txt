@@ -110,6 +110,12 @@ if(UNIX AND NAYLA_JQ)
     PROPERTIES LABELS host_only)
 endif()
 
+# Every `pip install` of the workflows checks digests; Unix hosts.
+if(UNIX)
+  add_test(NAME architecture/pip_hashes
+    COMMAND "${NAYLA_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/pip_hashes.sh")
+endif()
+
 # `factory usage` against fixture transcripts; Unix hosts with python3.
 find_program(NAYLA_PYTHON3 python3)
 if(UNIX AND NAYLA_PYTHON3)

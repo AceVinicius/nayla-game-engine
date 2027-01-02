@@ -1,0 +1,16 @@
+# The build tools CI installs from PyPI, with `pip install --require-hashes`
+# (https://pip.pypa.io/en/stable/topics/secure-installs/). Only the wheels of the
+# runners are listed, so nothing else, an sdist included, can be installed.
+# To update: change the version and take the SHA-256 of each file from
+# https://pypi.org/pypi/<name>/<version>/json.
+
+# Linux x86_64, macOS universal2, Windows x86_64.
+cmake==4.5.1 \
+    --hash=sha256:05f9049726eea26e73392069898c454035e0e27b81a0b17bbaab92250e38fe08 \
+    --hash=sha256:0186dbbe478778bf84be5285ae3ed7efdf16cd7956aa10b150b52d3d3846c853 \
+    --hash=sha256:0ed06e4d5cee956328663a33ad6b76f0ec36a8df611dba8b212c282776263fdb
+
+# Linux x86_64 and macOS universal2; Windows builds with Visual Studio.
+ninja==1.13.2 ; sys_platform != "win32" \
+    --hash=sha256:65a24341b5ac09fcadcc37082660be40a94174e51a937fabf6e2cae26225fa2c \
+    --hash=sha256:fd82e26c0706ad4ab88e5fdd26f3fab0a987a90f810160f6c322e752c6af298b

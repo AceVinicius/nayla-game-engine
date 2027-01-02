@@ -7,10 +7,6 @@ on:
   schedule:
     - cron: "17 4 * * 1"
 
-env:
-  CMAKE_VERSION: "4.5.1"
-  NINJA_VERSION: "1.13.2"
-
 jobs:
   analyze:
     name: CodeQL (c-cpp)
@@ -22,12 +18,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The project requires a recent CMake (see CMakeLists.txt); keep these
-      # versions in step with ci.yml.
+      # The project requires a recent CMake (see CMakeLists.txt). Versions and
+      # digests: tools/ci/requirements.txt.
       - name: Install CMake and Ninja
         run: |
           python3 -m venv "$RUNNER_TEMP/tools"
-          "$RUNNER_TEMP/tools/bin/pip" install "cmake==$CMAKE_VERSION" "ninja==$NINJA_VERSION"
+          "$RUNNER_TEMP/tools/bin/pip" install --require-hashes -r tools/ci/requirements.txt
           echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
 
       # The build dependencies of ci.yml's Linux jobs (ADR-012 follow-up 2,
