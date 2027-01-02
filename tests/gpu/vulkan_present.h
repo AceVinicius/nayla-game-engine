@@ -72,6 +72,23 @@ typedef enum {
  * of DEVICE_LOST_IN_CONFIGURE, which the driver has to report; else NULL. */
 int loss(Rig *rig, GpuAdapter *adapter, Loss kind, void (*force)(void));
 
+/* What a window system does to the test's window, named by `window`, for
+ * window_bounds. Sizes are framebuffer pixels. */
+typedef struct {
+    void (*resize)(void *window, uint32_t width, uint32_t height);
+    void (*minimize)(void *window);
+    void (*restore)(void *window);
+    void (*hide)(void *window);
+    void (*show)(void *window);
+    bool (*minimized)(void *window);
+    bool (*visible)(void *window);
+} TestWindow;
+
+/* GPU-086 on `WIN32` and `COCOA`: a resize, a minimized window whose swapchain
+ * stays configured and a hidden window, every acquire, submit and present
+ * timed. */
+int window_bounds(Rig *rig, const TestWindow *driver, void *window);
+
 /* What one window system adds. Every member but `type_name` may be NULL: what
  * needs forced driver results or the window system's own calls is left out. */
 typedef struct {

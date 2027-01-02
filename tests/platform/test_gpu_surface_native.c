@@ -52,7 +52,10 @@ static int records(GpuInstance *instance) {
         {"type NONE", {PLATFORM_NATIVE_WINDOW_NONE, FAKE, FAKE, 1}, unsupported},
         {"unknown type", {99, FAKE, FAKE, 1}, unsupported},
         {"negative type", {-1, FAKE, FAKE, 1}, unsupported},
+#ifndef _WIN32
+        /* Where WIN32 is built, the backend would use the handles. */
         {"WIN32", {PLATFORM_NATIVE_WINDOW_WIN32, FAKE, FAKE, 0}, unsupported},
+#endif
         {"WIN32, NULL display", {PLATFORM_NATIVE_WINDOW_WIN32, NULL, FAKE, 0}, invalid},
         {"WIN32, NULL window", {PLATFORM_NATIVE_WINDOW_WIN32, FAKE, NULL, 0}, invalid},
 #ifndef __APPLE__
@@ -84,6 +87,7 @@ static int driver_lacks(GpuInstance *instance) {
     const Case cases[] = {
         {"X11 the driver lacks", {PLATFORM_NATIVE_WINDOW_X11, FAKE, NULL, 1}, ENGINE_RESULT_NOT_SUPPORTED},
         {"WAYLAND the driver lacks", {PLATFORM_NATIVE_WINDOW_WAYLAND, FAKE, FAKE, 0}, ENGINE_RESULT_NOT_SUPPORTED},
+        {"WIN32 the driver lacks", {PLATFORM_NATIVE_WINDOW_WIN32, FAKE, FAKE, 0}, ENGINE_RESULT_NOT_SUPPORTED},
         {"COCOA the driver lacks", {PLATFORM_NATIVE_WINDOW_COCOA, NULL, FAKE, 0}, ENGINE_RESULT_NOT_SUPPORTED},
     };
     int status = 0;

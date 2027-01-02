@@ -10,8 +10,8 @@ if(NOT Vulkan_FOUND)
 endif()
 
 # ADR-010: the window-system files, each the only one with its OS headers.
-# Elsewhere than Linux and macOS the backend has no surface type yet. GLOBAL: the
-# C17 check in tests/architecture links the same package.
+# Elsewhere than Linux, macOS and Windows the backend has no surface type. GLOBAL:
+# the C17 check in tests/architecture links the same package.
 set(_surface_types "")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_package(PkgConfig REQUIRED)
@@ -20,6 +20,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
   # The root CMakeLists.txt enables OBJC for the macOS platform backend.
   set(_surface_types cocoa)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+  set(_surface_types win32)
 endif()
 # Each type: its file, and an entry of the list instance.c expands.
 set(_surface_sources "")
