@@ -32,8 +32,11 @@ if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
 else()
   set(_report "Presented 0 frames; 60 frames ran without a GPU")
 endif()
-# 60 is above any swapchain's image count, so presents that hand nothing back to
-# the window system run out of images and end in the TIMEOUT.
+# 60 is above any swapchain's image count, so a broken present cannot reach it.
+# A driver present skipped but reported as successful: on lavapipe (Windows) the
+# images run out and the run ends in the TIMEOUT; on MoltenVK (macOS) the device
+# is lost. gpu_swapchain_present returning READY at once: on both, the next
+# frame fails with INVALID_STATE.
 function(nayla_add_app_test name limit expect pattern)
   add_test(NAME ${name} COMMAND "${CMAKE_COMMAND}" "-DTEST_BINARY=$<TARGET_FILE:nayla_game_engine>"
     "-DEXPECT=${expect}" "-DPATTERN=${pattern}" ${ARGN}
