@@ -28,7 +28,7 @@ All code is C (built as C23; the build also compiles the foundation, core, rende
 - **Responsibility**: instance, adapters, device, queue, buffers, textures, command recording, surfaces, swapchains (`gpu.md`)
 - **State**:
   - `none` creates no device and reports `ENGINE_RESULT_NOT_SUPPORTED`.
-  - Vulkan implements instance, adapters, device, queue wait, buffers and textures, command recording and submission (#110), shaders and pipelines (#113, ADR-014), X11 and Wayland surfaces (#62), Cocoa surfaces (#174), and swapchains and present (#111). Planned: Win32 surfaces.
+  - Vulkan implements instance, adapters, device, queue wait, buffers and textures, command recording and submission (#110), shaders and pipelines (#113, ADR-014), X11 and Wayland surfaces (#62), Cocoa surfaces (#174), Win32 surfaces (#175), and swapchains and present (#111).
   - D3D12 and Metal have no code. The contract is designed to fit them.
 
 ### Renderer

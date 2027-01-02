@@ -153,7 +153,7 @@ cmake --build build --config Debug
 ctest --test-dir build -C Debug --output-on-failure
 ```
 
-A plain `cmake` configure still defaults to `none`. The build lowers `test_gpu_instance.exe` to Medium integrity, so that the tests that hide the driver and the layer also work from an elevated shell. The backend renders offscreen only on Windows: it has no Win32 surface yet, so the application presents nothing there.
+A plain `cmake` configure still defaults to `none`. The build lowers `test_gpu_instance.exe` to Medium integrity, so that the tests that hide the driver and the layer also work from an elevated shell. The application presents its triangle there; without Vulkan it only opens its window.
 
 ### Output
 
@@ -182,8 +182,8 @@ The tests in `tests/platform/` and `tests/gpu/` run under these same groups.
 
 ## Status
 
-- **Done**: foundation (result, allocator, logging), the Platform API and its macOS, Linux (Wayland and X11) and Win32 backends. The application opens a window, runs its event loop and, on Linux and macOS, presents a triangle through the Vulkan backend.
+- **Done**: foundation (result, allocator, logging), the Platform API and its macOS, Linux (Wayland and X11) and Win32 backends. The application opens a window, runs its event loop and, with the Vulkan backend, presents a triangle.
 - **Skeletons**: core and renderer.
-- **In progress**: the GPU API. The Vulkan backend has instance, device, buffers and textures, drawing and presenting to X11, Wayland and Cocoa windows; Win32 surfaces are [planned](https://github.com/AceVinicius/nayla-game-engine/issues/100). There is no D3D12 or Metal code.
+- **In progress**: the GPU API. The Vulkan backend has instance, device, buffers and textures, drawing and presenting to X11, Wayland, Cocoa and Win32 windows. There is no D3D12 or Metal code.
 
 Work is tracked in [GitHub issues](https://github.com/AceVinicius/nayla-game-engine/issues).
