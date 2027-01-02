@@ -371,9 +371,10 @@ jobs:
             ctest --test-dir build -C "$config" --output-on-failure
           done
 
-  # The Vulkan backend on Windows, offscreen and to windows, on Mesa's lavapipe (ADR-013
-  # Decisions 5 and 6). Its own job: `windows` proves that `none` needs no Vulkan
-  # package. The loader is the image's, not pinned, so its version is printed.
+  # The Vulkan backend on Windows, offscreen and to windows, on Mesa's lavapipe
+  # (ADR-013 Decisions 5 and 6). Its own job: `windows` proves that `none` needs
+  # no Vulkan package. The loader is the image's, not pinned, so its version is
+  # printed.
   windows-vulkan:
     needs: changes
     if: needs.changes.outputs.code == 'true'

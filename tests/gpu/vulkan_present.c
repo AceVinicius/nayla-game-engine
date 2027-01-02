@@ -425,6 +425,7 @@ static int hidden(Rig *rig, const TestWindow *driver, void *window) {
     printf("hidden window: %u presented\n", presented);
     driver->show(window);
     pump(rig);
+    CHECK(driver->visible(window), "not shown");
     return configured_at(rig, rig->width, rig->height);
 }
 
