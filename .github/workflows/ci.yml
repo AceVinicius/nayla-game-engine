@@ -380,10 +380,10 @@ jobs:
     env:
       VULKAN_SDK_VERSION: "1.4.370.0"
       # https://sdk.lunarg.com/sdk/sha/1.4.370.0/windows/vulkansdk-windows-X64-1.4.370.0.exe.txt
-      VULKAN_SDK_SHA256: 05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102
+      VULKAN_SDK_SHA256: 15b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102
       MESA_VERSION: "26.3.3"
       # The asset digest of https://github.com/pal1000/mesa-dist-win/releases/tag/26.3.3
-      MESA_SHA256: 13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c
+      MESA_SHA256: 23e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - *install_cmake_windows
