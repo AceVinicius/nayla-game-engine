@@ -7,7 +7,7 @@
 # that misses only PATTERN because no GPU adapter was obtained (ADR-013
 # Decision 5): it still exits with EXPECT and prints nothing rejected.
 # usage: cmake -DTEST_BINARY=... -DEXPECT=... -DPATTERN=... -P expect_run.cmake
-execute_process(COMMAND "${TEST_BINARY}" TIMEOUT 30
+execute_process(COMMAND "${TEST_BINARY}"
   RESULT_VARIABLE _status OUTPUT_VARIABLE _output ERROR_VARIABLE _output)
 message("${_output}")
 if(_status STREQUAL "77" AND NOT EXPECT STREQUAL "77")

@@ -574,8 +574,7 @@ static EngineResult present_image(GpuSwapchain *swapchain, GpuSwapchainStatus *s
                                    .swapchainCount = 1,
                                    .pSwapchains = &swapchain->vk,
                                    .pImageIndices = &index};
-    (void)info;
-    driver = VK_SUCCESS;
+    driver = vkQueuePresentKHR(device->queue.vk, &info);
 
     /* Out of memory leaves the signal and the image; anything else consumes both. */
     if (driver == VK_ERROR_OUT_OF_HOST_MEMORY || driver == VK_ERROR_OUT_OF_DEVICE_MEMORY) {
