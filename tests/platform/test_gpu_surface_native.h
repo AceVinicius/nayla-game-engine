@@ -5,6 +5,7 @@
 
 #include "src/gpu/vulkan/instance.h"
 #include "src/platform/native.h"
+#include "tests/gpu/gpu_test.h"
 
 /* What the next platform_window_get_native returns. */
 extern PlatformNativeWindow record;
@@ -12,6 +13,6 @@ extern PlatformNativeWindow record;
 #define WINDOW ((const PlatformWindow *)(const void *)&record)
 
 /* GPU-073, on a window and view that the test makes. Returns 0 if they passed. */
-int cocoa_cases(GpuInstance *instance);
+int cocoa_cases(GpuInstance *instance, GpuTestLog *log);
 
 #endif

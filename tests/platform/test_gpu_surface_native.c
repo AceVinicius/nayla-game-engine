@@ -146,7 +146,7 @@ int main(void) {
     }
 #ifdef __APPLE__
     if (status == 0) {
-        status = cocoa_cases(instance);
+        status = cocoa_cases(instance, &log);
     }
 #endif
     gpu_instance_destroy(instance);

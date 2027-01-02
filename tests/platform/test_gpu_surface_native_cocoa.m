@@ -7,10 +7,33 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import <objc/runtime.h>
 
+#include <dlfcn.h>
+
 #include "src/gpu/vulkan/device.h"
 #include "tests/gpu/gpu_test.h"
 #include "tests/gpu/tracker.h"
 #include "tests/platform/test_gpu_surface_native.h"
+
+#include <vulkan/vulkan_metal.h> /* needs vulkan.h */
+
+/* Not VK_SUCCESS: what the next vkCreateMetalSurfaceEXT reports instead of
+ * reaching the driver. The backend is linked statically, so its calls come here,
+ * as in tests/gpu/vulkan_present_linux.c. */
+static VkResult forced_create;
+
+VKAPI_ATTR VkResult VKAPI_CALL vkCreateMetalSurfaceEXT(VkInstance instance, const VkMetalSurfaceCreateInfoEXT *info,
+                                                       const VkAllocationCallbacks *allocator,
+                                                       VkSurfaceKHR *surface) {
+    if (forced_create != VK_SUCCESS) {
+        const VkResult result = forced_create;
+        forced_create = VK_SUCCESS;
+        return result;
+    }
+    void *const symbol = dlsym(RTLD_NEXT, "vkCreateMetalSurfaceEXT");
+    PFN_vkCreateMetalSurfaceEXT next = NULL;
+    memcpy(&next, &symbol, sizeof next); /* ISO C has no such conversion */
+    return next ? next(instance, info, allocator, surface) : VK_ERROR_INITIALIZATION_FAILED;
+}
 
 /* Attached to a layer, so that its dealloc can be seen. */
 @interface Sentinel : NSObject {
@@ -38,6 +61,51 @@ static int configured_at_view_size(GpuSwapchain *swapchain, NSView *view) {
     return 0;
 }
 
+static void watch(CALayer *layer, bool *gone) {
+    Sentinel *sentinel = [[Sentinel alloc] init];
+    sentinel->gone = gone;
+    objc_setAssociatedObject(layer, &sentinel_key, sentinel, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [sentinel release];
+}
+
+/* GPU-073 "Destroy", last sentence: a create that fails after installing leaves
+ * its layer on the view, and the backend keeps no reference to it. A later
+ * create replaces it. */
+static int failed_create(GpuInstance *instance, GpuTestLog *log, NSView *view, bool *failed_gone) {
+    Tracker tracker = {0};
+    const EngineAllocator allocator = {tracked_alloc, tracked_free, &tracker};
+    CALayer *failed = nil;
+    @autoreleasepool {
+        CALayer *const before = [view layer];
+        [before retain]; /* alive, so that a new layer cannot take its address */
+        forced_create = VK_ERROR_OUT_OF_HOST_MEMORY;
+        GpuSurface *surface = POISON(GpuSurface);
+        EXPECT(gpu_surface_create(&surface, instance, &allocator, WINDOW), ENGINE_RESULT_OUT_OF_MEMORY);
+        CHECK(forced_create == VK_SUCCESS, "the driver was not asked");
+        CHECK(surface == NULL, "out not reset");
+        CHECK(tracker.allocs > 0 && tracker.live_count == 0 && tracker.foreign_frees == 0,
+              "%u allocations, %u live, %u foreign frees", (unsigned)tracker.allocs, (unsigned)tracker.live_count,
+              (unsigned)tracker.foreign_frees);
+        CHECK(log->errors == GPU_TEST_ERROR_RECORDS, "%u errors logged: %s", (unsigned)log->errors, log->last);
+        log->errors = 0;
+        failed = [view layer];
+        CHECK(failed != before && [failed isKindOfClass:[CAMetalLayer class]], "the view lost its new layer");
+        [before release];
+        watch(failed, failed_gone);
+    }
+    CHECK(!*failed_gone, "the view does not hold the layer");
+    @autoreleasepool {
+        [failed retain];
+        GpuSurface *surface = POISON(GpuSurface);
+        CHECK_OK(gpu_surface_create(&surface, instance, &allocator, WINDOW));
+        CHECK([view layer] != failed && [[view layer] isKindOfClass:[CAMetalLayer class]], "no new layer");
+        [failed release];
+        gpu_surface_destroy(surface);
+        CHECK(tracker.live_count == 0, "the surface leaks");
+    }
+    return 0;
+}
+
 static int layers(GpuInstance *instance, GpuDevice *device, NSWindow *window, bool *first_gone) {
     const EngineAllocator *allocator = engine_default_allocator();
     NSView *view = [window contentView];
@@ -55,10 +123,7 @@ static int layers(GpuInstance *instance, GpuDevice *device, NSWindow *window, bo
         first = (CAMetalLayer *)[view layer];
         CHECK([first isKindOfClass:[CAMetalLayer class]] && [view wantsLayer], "no hosted CAMetalLayer");
         CHECK([first contentsScale] == scale, "created at scale %g, window's %g", [first contentsScale], scale);
-        Sentinel *sentinel = [[Sentinel alloc] init];
-        sentinel->gone = first_gone;
-        objc_setAssociatedObject(first, &sentinel_key, sentinel, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        [sentinel release];
+        watch(first, first_gone);
 
         GpuSwapchain *swapchain = POISON(GpuSwapchain);
         CHECK_OK(gpu_swapchain_create(&swapchain, device, allocator, surface));
@@ -86,7 +151,7 @@ static int layers(GpuInstance *instance, GpuDevice *device, NSWindow *window, bo
     return 0;
 }
 
-int cocoa_cases(GpuInstance *instance) {
+int cocoa_cases(GpuInstance *instance, GpuTestLog *log) {
     GpuAdapter *adapter = NULL;
     for (uint32_t i = 0; !adapter && i < gpu_instance_get_adapter_count(instance); i++) {
         bool usable = false;
@@ -97,7 +162,7 @@ int cocoa_cases(GpuInstance *instance) {
     GpuDevice *device = POISON(GpuDevice);
     CHECK_OK(gpu_device_create(&device, adapter, engine_default_allocator()));
 
-    bool first_gone = false;
+    bool first_gone = false, failed_gone = false;
     int status = 0;
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -108,6 +173,9 @@ int cocoa_cases(GpuInstance *instance) {
         [window setReleasedWhenClosed:NO];
         [window orderFront:nil];
         status = layers(instance, device, window, &first_gone);
+        if (status == 0) {
+            status = failed_create(instance, log, [window contentView], &failed_gone);
+        }
         [window close];
         [window release];
         [CATransaction flush];
@@ -116,6 +184,7 @@ int cocoa_cases(GpuInstance *instance) {
     CHECK(status == 0, "layers");
     /* Replaced on the view, so only a reference the backend kept could hold it. */
     CHECK(first_gone, "the first surface's layer is still alive");
+    CHECK(failed_gone, "the failed create's layer is still alive");
     printf("COCOA layer: checked\n");
     return 0;
 }
