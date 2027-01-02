@@ -43,7 +43,7 @@ static void restore(void *window) {
 }
 
 static void hide(void *window) {
-    (void)ShowWindow(window, SW_HIDE);
+    (void)window;
 }
 
 static void show(void *window) {
