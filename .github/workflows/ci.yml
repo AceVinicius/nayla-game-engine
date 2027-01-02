@@ -422,6 +422,7 @@ jobs:
           $layer = (Resolve-Path "$env:VULKAN_SDK\Bin\VkLayer_khronos_validation.json").Path
           New-Item -Force 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' | Out-Null
           New-Item -Force 'HKLM:\SOFTWARE\Khronos\Vulkan\ExplicitLayers' | Out-Null
+          New-ItemProperty 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Name $driver -PropertyType DWord -Value 0 | Out-Null
           New-ItemProperty 'HKLM:\SOFTWARE\Khronos\Vulkan\ExplicitLayers' -Name $layer -PropertyType DWord -Value 0 | Out-Null
           reg query 'HKLM\SOFTWARE\Khronos\Vulkan' /s
           "loader: $((Get-Item "$env:SystemRoot\System32\vulkan-1.dll").VersionInfo.FileVersion)"
