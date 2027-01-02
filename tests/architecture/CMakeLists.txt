@@ -62,6 +62,7 @@ add_test(NAME architecture/c17_build COMMAND test_c17_build)
 if(TARGET engine_gpu_vulkan)
   get_target_property(_dir engine_gpu_vulkan SOURCE_DIR)
   get_target_property(_srcs engine_gpu_vulkan SOURCES)
+  list(FILTER _srcs INCLUDE REGEX "\\.c$") # surface_cocoa.m is Objective-C
   list(TRANSFORM _srcs PREPEND "${_dir}/")
   find_package(Vulkan REQUIRED)
   add_library(test_c17_vulkan OBJECT ${_srcs})

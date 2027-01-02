@@ -274,7 +274,7 @@ jobs:
             tools/factory test all "$type"
           done
 
-  # The Vulkan backend on macOS, offscreen, on a real driver (ADR-013 Decisions 5
+  # The Vulkan backend on macOS, offscreen and to windows, on a real driver (ADR-013 Decisions 5
   # and 6). Its own job: `macos` proves that `none` needs no Vulkan package.
   # tools/factory picks `vulkan` because CMake finds it. The tests named below are
   # registered only then, so --no-tests=error also fails a build that lost it.
@@ -301,6 +301,11 @@ jobs:
           tools/factory build debug
           ctest --test-dir cmake-build-debug -R '^contract/gpu_(offscreen|triangle|validation_error|no_validation|no_driver)$' -V --no-tests=error
           tools/factory test all debug
+          # The window tests once more: each must have run on a COCOA surface.
+          for test in gpu_surface gpu_present; do
+            tools/ci/window-conformance.sh cmake-build-debug COCOA "^contract/$test\$"
+          done
+          tools/ci/window-conformance.sh cmake-build-debug COCOA '^integration/app_triangle$' 'surface created: '
 
       - name: Build and test (Release, sanitize)
         run: |

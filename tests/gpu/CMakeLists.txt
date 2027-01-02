@@ -56,14 +56,23 @@ if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
   add_test(NAME contract/gpu_commands_driver COMMAND test_gpu_commands_driver)
   set_tests_properties(contract/gpu_commands_driver PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 
-  # A real window of the session (GPU-070): only Linux has a surface type. Each
-  # program is its portable file and Linux's, which also reaches the private
-  # pacing functions, with wayland-client's headers.
+  # A real window of the session (GPU-070). Each program is its portable file and
+  # the window system's. Linux's also reaches the private pacing functions, with
+  # wayland-client's headers.
+  set(_surface_test_sources "")
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_executable(test_gpu_surface vulkan_surface.c vulkan_surface_linux.c)
+    set(_surface_test_sources vulkan_surface_linux.c)
+    set(_present_test_sources vulkan_present_linux.c)
+    set(_window_libraries PkgConfig::NAYLA_GPU_VK_WSI)
+  elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    set(_surface_test_sources vulkan_surface_cocoa.c)
+    set(_present_test_sources vulkan_present_cocoa.m)
+    set(_window_libraries "-framework AppKit")
+  endif()
+  if(_surface_test_sources)
+    add_executable(test_gpu_surface vulkan_surface.c ${_surface_test_sources})
     nayla_target_warnings(test_gpu_surface)
-    target_link_libraries(test_gpu_surface PRIVATE engine_gpu engine_platform Vulkan::Vulkan
-      PkgConfig::NAYLA_GPU_VK_WSI)
+    target_link_libraries(test_gpu_surface PRIVATE engine_gpu engine_platform Vulkan::Vulkan ${_window_libraries})
     add_test(NAME contract/gpu_surface COMMAND test_gpu_surface)
     # TIMEOUT: a frame wait that never returns fails. RESOURCE_LOCK: one
     # desktop session, as for the window tests of tests/platform/.
@@ -72,10 +81,11 @@ if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
 
     # Clear and present on that window; on Wayland it starts its own Weston.
     # TIMEOUT: an acquire that never returns fails.
-    add_executable(test_gpu_present vulkan_present.c vulkan_present_linux.c)
+    add_executable(test_gpu_present vulkan_present.c ${_present_test_sources})
     nayla_target_warnings(test_gpu_present)
+    target_compile_options(test_gpu_present PRIVATE $<$<COMPILE_LANGUAGE:OBJC>:-fno-objc-arc>)
     target_link_libraries(test_gpu_present PRIVATE engine_gpu engine_platform Vulkan::Vulkan
-      PkgConfig::NAYLA_GPU_VK_WSI ${CMAKE_DL_LIBS})
+      ${_window_libraries} ${CMAKE_DL_LIBS})
     add_test(NAME contract/gpu_present COMMAND test_gpu_present)
     set_tests_properties(contract/gpu_present PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120
       RESOURCE_LOCK window_session)

@@ -84,8 +84,14 @@ if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
   target_compile_definitions(test_gpu_surface_native PRIVATE $<$<C_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
   find_package(Vulkan REQUIRED)
   target_link_libraries(test_gpu_surface_native PRIVATE engine_gpu engine_platform_api Vulkan::Vulkan)
+  # GPU-073's cases, on a window of the test's own.
+  if(APPLE)
+    target_sources(test_gpu_surface_native PRIVATE test_gpu_surface_native_cocoa.m)
+    target_compile_options(test_gpu_surface_native PRIVATE $<$<COMPILE_LANGUAGE:OBJC>:-fno-objc-arc>)
+    target_link_libraries(test_gpu_surface_native PRIVATE "-framework AppKit" "-framework QuartzCore")
+  endif()
   add_test(NAME contract/gpu_surface_native COMMAND test_gpu_surface_native)
   # The environment: see tests/gpu/CMakeLists.txt.
   set_tests_properties(contract/gpu_surface_native PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60
-    ENVIRONMENT "VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1")
+    RESOURCE_LOCK window_session ENVIRONMENT "VK_LOADER_DISABLE_DYNAMIC_LIBRARY_UNLOADING=1")
 endif()

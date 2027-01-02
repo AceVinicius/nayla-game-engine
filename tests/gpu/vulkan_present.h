@@ -39,6 +39,7 @@ typedef struct {
     uint64_t values[COMMANDS]; /* of each one's unwaited submission, or 0 */
     uint32_t next;
     uint64_t last; /* the latest submission */
+    uint64_t submit_ns; /* what its gpu_queue_submit took */
     GpuSwapchain *swapchain;
     Tracker tracker; /* the swapchain's allocator */
     EngineAllocator allocator;
