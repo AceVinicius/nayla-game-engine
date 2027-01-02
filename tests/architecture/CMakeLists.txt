@@ -118,8 +118,11 @@ if(UNIX AND NAYLA_PYTHON3)
   set_tests_properties(architecture/factory_usage PROPERTIES LABELS host_only)
 endif()
 
-# The CI gate script and its wiring in ci.yml; Unix hosts.
+# The CI gate script and its wiring in ci.yml, and what the token of each
+# workflow may do; Unix hosts.
 if(UNIX)
-  add_test(NAME architecture/ci_ok
-    COMMAND "${NAYLA_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/ci_ok.sh")
+  foreach(_test IN ITEMS ci_ok workflow_token)
+    add_test(NAME architecture/${_test}
+      COMMAND "${NAYLA_BASH}" "${CMAKE_CURRENT_SOURCE_DIR}/${_test}.sh")
+  endforeach()
 endif()

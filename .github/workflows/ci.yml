@@ -7,6 +7,12 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# The jobs build and run the code of the pull request, so their token only reads
+# and no checkout leaves it on disk (architecture/workflow_token). A job that
+# needs more declares its own `permissions`.
+permissions:
+  contents: read
+
 env:
   CMAKE_VERSION: "4.5.1"
   NINJA_VERSION: "1.13.2"
@@ -28,6 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
       - id: scope
         env:
@@ -49,6 +56,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Lint shell scripts and workflows
         run: |
@@ -70,6 +79,8 @@ jobs:
       BUILD_TYPE: Debug
     steps: &ubuntu_steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # The project requires a recent CMake (see CMakeLists.txt).
       - &install_cmake
@@ -168,6 +179,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install CMake and Ninja
         run: |
@@ -229,6 +242,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - *install_cmake
       - *linux_deps
       - *start_xvfb
@@ -259,6 +274,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install CMake and Ninja
         run: |
@@ -285,6 +302,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - *install_cmake
 
       # Homebrew packages are not pinned, so their versions are printed. They
@@ -329,6 +348,8 @@ jobs:
       - run: git config --global core.autocrlf true
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # CRLF breaks the shell scripts and can stop cmake/forbidden-*.txt matching.
       - name: Check line endings
@@ -392,6 +413,8 @@ jobs:
       MESA_SHA256: 13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - *install_cmake_windows
 
       # Third-party binaries: nothing is unpacked or run before both digests
@@ -469,6 +492,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Verdict
         env:
