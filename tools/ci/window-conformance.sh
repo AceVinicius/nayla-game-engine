@@ -3,14 +3,23 @@
 # type, printing its output, and fails unless its windows had the expected native
 # type: a run that fell back to, or was not forced onto, another window system
 # must not pass.
-# usage: window-conformance.sh <build-dir> <native type, e.g. WAYLAND or X11> [test regex [prefix]]
-# prefix: what the line ends with before the type; the application logs
-# "surface created: ".
+# usage: window-conformance.sh [-C <config>] <build-dir> <native type, e.g. WAYLAND or X11> [test regex [prefix]]
+# -C: the CTest configuration of a multi-config build. prefix: what the line ends
+# with before the type; the application logs "surface created: ".
 set -uo pipefail
 
-[ $# -ge 2 ] && [ $# -le 4 ] || { echo "usage: window-conformance.sh <build-dir> <native type> [test regex [prefix]]" >&2; exit 2; }
+usage="usage: window-conformance.sh [-C <config>] <build-dir> <native type> [test regex [prefix]]"
+config=()
+if [ "${1:-}" = -C ]; then
+  [ $# -ge 2 ] || { echo "$usage" >&2; exit 2; }
+  config=(-C "$2")
+  shift 2
+fi
+[ $# -ge 2 ] && [ $# -le 4 ] || { echo "$usage" >&2; exit 2; }
 status=0
-output="$(ctest --test-dir "$1" -R "${3:-^contract/platform_window$}" -V 2>&1)" || status=$?
+# The expansion of an empty array fails under `set -u` in the bash 3.2 of macOS.
+output="$(ctest --test-dir "$1" ${config[@]+"${config[@]}"} -R "${3:-^contract/platform_window$}" -V 2>&1)" || status=$?
+output="${output//$'\r'/}" # Windows: lines end in CRLF
 printf '%s\n' "$output"
 [ "$status" -eq 0 ] || exit "$status"
 

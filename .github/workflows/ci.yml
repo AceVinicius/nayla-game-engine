@@ -371,7 +371,7 @@ jobs:
             ctest --test-dir build -C "$config" --output-on-failure
           done
 
-  # The Vulkan backend on Windows, offscreen, on Mesa's lavapipe (ADR-013
+  # The Vulkan backend on Windows, offscreen and to windows, on Mesa's lavapipe (ADR-013
   # Decisions 5 and 6). Its own job: `windows` proves that `none` needs no Vulkan
   # package. The loader is the image's, not pinned, so its version is printed.
   windows-vulkan:
@@ -446,7 +446,17 @@ jobs:
             cmake --build build --config "$config" --parallel
             ctest --test-dir build -C "$config" -R '^contract/gpu_(instance|offscreen|triangle|validation_error|no_validation|no_driver|no_driver_declared)$' -V --no-tests=error
             ctest --test-dir build -C "$config" --output-on-failure
+            # The window tests once more: each must have run on a WIN32 surface.
+            for test in gpu_surface gpu_present; do
+              tools/ci/window-conformance.sh -C "$config" build WIN32 "^contract/$test\$"
+            done
+            tools/ci/window-conformance.sh -C "$config" build WIN32 '^integration/app_triangle$' 'surface created: '
           done
+          # Expecting another type must fail: it shows the check of the logged type can.
+          if tools/ci/window-conformance.sh -C Debug build X11 '^integration/app_triangle$' 'surface created: '; then
+            echo "the surface check passed for the wrong window system"
+            exit 1
+          fi
 
   # The one check to require: every other job must be listed in `needs` and
   # passed to the script (architecture/ci_ok). `always()`, because a skipped job
