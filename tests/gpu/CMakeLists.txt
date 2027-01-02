@@ -114,7 +114,7 @@ if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
       set(_only_debug CONFIGURATIONS Debug)
     endif()
     nayla_add_policy_test(contract/gpu_validation_error test_gpu_validation_error 1
-      "VUID-vkGetPhysicalDeviceImageFormatProperties-usage-requiredbitmask" ${_only_debug})
+      "VUID-vkGetPhysicalDeviceImageFormatProperties-usage-(requiredbitmask|parameter)" ${_only_debug})
   endif()
 
   # The loader unloads the driver and the layers on vkDestroyInstance, and

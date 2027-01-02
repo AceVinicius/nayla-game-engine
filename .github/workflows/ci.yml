@@ -274,6 +274,39 @@ jobs:
             tools/factory test all "$type"
           done
 
+  # The Vulkan backend on macOS, offscreen, on a real driver (ADR-013 Decisions 5
+  # and 6). Its own job: `macos` proves that `none` needs no Vulkan package.
+  # tools/factory picks `vulkan` because CMake finds it. The tests named below are
+  # registered only then, so --no-tests=error also fails a build that lost it.
+  macos-vulkan:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *install_cmake
+
+      # Homebrew packages are not pinned, so their versions are printed. They
+      # bring several drivers, so one is chosen: MoltenVK (#166).
+      - name: Install Vulkan packages
+        run: |
+          brew install vulkan-headers vulkan-loader vulkan-validationlayers mesa
+          brew list --versions vulkan-headers vulkan-loader vulkan-validationlayers mesa molten-vk
+          echo "VK_DRIVER_FILES=$(brew --prefix)/etc/vulkan/icd.d/MoltenVK_icd.json" >> "$GITHUB_ENV"
+
+      # Verbose first: the log shows the adapter the tests used.
+      - name: Build and test (Debug)
+        run: |
+          tools/factory build debug
+          ctest --test-dir cmake-build-debug -R '^contract/gpu_(offscreen|triangle|validation_error|no_validation|no_driver)$' -V --no-tests=error
+          tools/factory test all debug
+
+      - name: Build and test (Release, sanitize)
+        run: |
+          tools/factory test contract release
+          tools/factory test contract sanitize
+
   # MSVC on the Visual Studio generator, which needs no environment set up and
   # cannot pick another compiler on PATH (#98). One job for both build types; the
   # shell stops at the first failure.
@@ -335,7 +368,7 @@ jobs:
   # passed to the script (architecture/ci_ok). `always()`, because a skipped job
   # would pass as a required check.
   ci-ok:
-    needs: [changes, lint, ubuntu-debug, ubuntu-release, sanitizers, coverage, macos, windows]
+    needs: [changes, lint, ubuntu-debug, ubuntu-release, sanitizers, coverage, macos, macos-vulkan, windows]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -352,5 +385,6 @@ jobs:
           SANITIZERS: ${{ needs.sanitizers.result }}
           COVERAGE: ${{ needs.coverage.result }}
           MACOS: ${{ needs.macos.result }}
+          MACOS_VULKAN: ${{ needs.macos-vulkan.result }}
           WINDOWS: ${{ needs.windows.result }}
-        run: tools/ci/ci-ok.sh "$CHANGES" "$CODE" "$LINT" "$UBUNTU_DEBUG" "$UBUNTU_RELEASE" "$SANITIZERS" "$COVERAGE" "$MACOS" "$WINDOWS"
+        run: tools/ci/ci-ok.sh "$CHANGES" "$CODE" "$LINT" "$UBUNTU_DEBUG" "$UBUNTU_RELEASE" "$SANITIZERS" "$COVERAGE" "$MACOS" "$MACOS_VULKAN" "$WINDOWS"

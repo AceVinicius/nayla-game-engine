@@ -107,7 +107,7 @@ nayla-game-engine/
 - CMake 4.3+
 - Bash (on Windows, the one from Git for Windows)
 - Linux: `pkg-config`, `wayland-scanner`, and the development packages of X11 (1.7+), Wayland, `wayland-protocols` (1.31+) and libdecor (0.2.0+)
-- Vulkan backend (the default on Linux): the Vulkan development package (`libvulkan-dev`), or `-DNAYLA_GPU_BACKEND=none` to build without a GPU backend
+- Vulkan backend (the default on Linux): the Vulkan development package (`libvulkan-dev`), or `-DNAYLA_GPU_BACKEND=none` to build without a GPU backend. On macOS it is optional: see [Vulkan on macOS](#vulkan-on-macos)
 
 The CI [workflow](.github/workflows/ci.yml) lists the exact Ubuntu packages.
 
@@ -125,6 +125,23 @@ tools/factory build sanitize
 ```
 
 `cmake --preset debug` and `cmake --preset release` configure the same directories. Both the presets and `tools/factory` treat warnings as errors.
+
+### Vulkan on macOS
+
+For development only: nothing here is shipped. With Homebrew:
+
+```bash
+brew install vulkan-headers vulkan-loader vulkan-validationlayers mesa   # mesa brings MoltenVK, the driver
+
+cmake -S . -B cmake-build-debug -DCMAKE_BUILD_TYPE=Debug -DNAYLA_GPU_BACKEND=vulkan
+cmake --build cmake-build-debug
+
+# Several drivers are installed: choose MoltenVK
+export VK_DRIVER_FILES="$(brew --prefix)/etc/vulkan/icd.d/MoltenVK_icd.json"
+ctest --test-dir cmake-build-debug --output-on-failure
+```
+
+`tools/factory` selects `vulkan` by itself once CMake finds Vulkan. A plain `cmake` configure still defaults to `none`. The validation layer needs no environment variable. The backend renders offscreen only on macOS: it has no Cocoa surface yet, so the application presents nothing there.
 
 ### Output
 
