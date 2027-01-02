@@ -299,7 +299,7 @@ jobs:
       - name: Build and test (Debug)
         run: |
           tools/factory build debug
-          ctest --test-dir cmake-build-debug -R '^contract/gpu_(offscreen|triangle|validation_error|no_validation|no_driver)$' -V --no-tests=error
+          ctest --test-dir cmake-build-debug -R '^contract/gpu_no_such_test$' -V --no-tests=error
           tools/factory test all debug
 
       - name: Build and test (Release, sanitize)
