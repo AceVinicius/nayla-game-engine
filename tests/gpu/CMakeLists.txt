@@ -56,10 +56,11 @@ if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
   add_test(NAME contract/gpu_commands_driver COMMAND test_gpu_commands_driver)
   set_tests_properties(contract/gpu_commands_driver PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
 
-  # A real window of the session (GPU-070): only Linux has a surface type. It
-  # also reaches the private pacing functions, with wayland-client's headers.
+  # A real window of the session (GPU-070): only Linux has a surface type. Each
+  # program is its portable file and Linux's, which also reaches the private
+  # pacing functions, with wayland-client's headers.
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_executable(test_gpu_surface vulkan_surface.c)
+    add_executable(test_gpu_surface vulkan_surface.c vulkan_surface_linux.c)
     nayla_target_warnings(test_gpu_surface)
     target_link_libraries(test_gpu_surface PRIVATE engine_gpu engine_platform Vulkan::Vulkan
       PkgConfig::NAYLA_GPU_VK_WSI)
@@ -71,7 +72,7 @@ if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
 
     # Clear and present on that window; on Wayland it starts its own Weston.
     # TIMEOUT: an acquire that never returns fails.
-    add_executable(test_gpu_present vulkan_present.c)
+    add_executable(test_gpu_present vulkan_present.c vulkan_present_linux.c)
     nayla_target_warnings(test_gpu_present)
     target_link_libraries(test_gpu_present PRIVATE engine_gpu engine_platform Vulkan::Vulkan
       PkgConfig::NAYLA_GPU_VK_WSI ${CMAKE_DL_LIBS})
