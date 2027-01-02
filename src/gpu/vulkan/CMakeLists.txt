@@ -3,7 +3,8 @@
 find_package(Vulkan)
 if(NOT Vulkan_FOUND)
   message(FATAL_ERROR "NAYLA_GPU_BACKEND=vulkan, but Vulkan was not found. Install the "
-    "Vulkan development package (Debian and Ubuntu: libvulkan-dev), or configure with "
+    "Vulkan development package (Debian and Ubuntu: libvulkan-dev; macOS with Homebrew: "
+    "vulkan-headers, vulkan-loader and vulkan-validationlayers), or configure with "
     "NAYLA_GPU_BACKEND=none to build without a GPU backend.")
 endif()
 
@@ -36,6 +37,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_libraries(engine_gpu_vulkan PRIVATE PkgConfig::NAYLA_GPU_VK_WSI)
 endif()
 target_compile_definitions(engine_gpu_vulkan PRIVATE "NAYLA_GPU_VK_SURFACES=${_surface_list}")
+# Homebrew's validation layer manifest names its library by file name only, which
+# the loader leaves to the system's library search, and that does not include
+# Homebrew's directory (ADR-013 Decision 5, #166). So whatever links the backend
+# gets the loader's directory in its run path.
+if(APPLE)
+  cmake_path(GET Vulkan_LIBRARY PARENT_PATH _vulkan_library_dir)
+  target_link_options(engine_gpu_vulkan INTERFACE "LINKER:-rpath,${_vulkan_library_dir}")
+endif()
 nayla_target_warnings(engine_gpu_vulkan)
 # <stdatomic.h> (messages.h) needs this from MSVC.
 target_compile_options(engine_gpu_vulkan PUBLIC "$<$<COMPILE_LANG_AND_ID:C,MSVC>:/experimental:c11atomics>")

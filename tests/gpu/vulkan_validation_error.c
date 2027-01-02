@@ -5,8 +5,9 @@
 #include "src/gpu/vulkan/instance.h"
 #include "tests/gpu/gpu_test.h"
 
-/* A usage of zero is invalid whatever extensions are enabled:
- * VUID-vkGetPhysicalDeviceImageFormatProperties-usage-requiredbitmask. */
+/* A usage of zero is invalid whatever extensions are enabled. Layers name the
+ * rule VUID-vkGetPhysicalDeviceImageFormatProperties-usage-requiredbitmask or, by
+ * 1.4.363, ...-usage-parameter (#166); the policy test accepts those two. */
 static void invalid_call(const GpuInstance *instance) {
     VkImageFormatProperties properties;
     (void)vkGetPhysicalDeviceImageFormatProperties(instance->adapters[0].physical_device, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_TYPE_2D,
