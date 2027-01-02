@@ -301,6 +301,11 @@ jobs:
           tools/factory build debug
           ctest --test-dir cmake-build-debug -R '^contract/gpu_(offscreen|triangle|validation_error|no_validation|no_driver)$' -V --no-tests=error
           tools/factory test all debug
+          # The window tests once more: each must have run on a COCOA surface.
+          for test in gpu_surface gpu_present; do
+            tools/ci/window-conformance.sh cmake-build-debug COCOA "^contract/$test\$"
+          done
+          tools/ci/window-conformance.sh cmake-build-debug COCOA '^integration/app_triangle$' 'surface created: '
 
       - name: Build and test (Release, sanitize)
         run: |

@@ -25,8 +25,9 @@ target_compile_definitions(test_log_compile_gate_level0 PRIVATE ENGINE_LOG_COMPI
 add_test(NAME integration/log_compile_gate_level0 COMMAND test_log_compile_gate_level0)
 
 # TASK-114: the application itself, for a bounded run. It presents only where the
-# GPU backend has a surface type (Vulkan on Linux); elsewhere it keeps its window.
-if(NAYLA_GPU_BACKEND STREQUAL "vulkan" AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+# GPU backend has a surface type (Vulkan on Linux and macOS); elsewhere it keeps
+# its window.
+if(NAYLA_GPU_BACKEND STREQUAL "vulkan" AND CMAKE_SYSTEM_NAME MATCHES "^(Linux|Darwin)$")
   set(_report "Presented 60 frames; 0 frames ran without a GPU")
 else()
   set(_report "Presented 0 frames; 60 frames ran without a GPU")

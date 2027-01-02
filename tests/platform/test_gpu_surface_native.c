@@ -2,19 +2,19 @@
  * PLATFORM-071), on the Vulkan backend. This program supplies its own
  * platform_window_get_native and does not link a platform backend, so it lives
  * in tests/platform/, the one test directory that may include native.h
- * (PLAT-INV-2). Every record here is refused before the driver sees it, so the
- * pointers in it are never dereferenced. */
+ * (PLAT-INV-2). Every record in this file is refused before the driver sees it,
+ * so the pointers in it are never dereferenced; on macOS
+ * test_gpu_surface_native_cocoa.m also checks a real view (GPU-073). */
 
-#include "src/gpu/vulkan/instance.h"
-#include "src/platform/native.h"
 #include "tests/gpu/gpu_test.h"
 #include "tests/gpu/tracker.h"
+#include "tests/platform/test_gpu_surface_native.h"
 
 /* A non-NULL native object that does not exist. */
 static char fake_object;
 #define FAKE ((PlatformNativeObject *)(void *)&fake_object)
 
-static PlatformNativeWindow record;
+PlatformNativeWindow record;
 static uint32_t record_reads;
 
 EngineResult platform_window_get_native(const PlatformWindow *window, PlatformNativeWindow *out_native) {
@@ -23,8 +23,6 @@ EngineResult platform_window_get_native(const PlatformWindow *window, PlatformNa
     *out_native = record;
     return ENGINE_RESULT_SUCCESS;
 }
-
-#define WINDOW ((const PlatformWindow *)(const void *)&fake_object)
 
 typedef struct {
     const char *name;
@@ -57,7 +55,10 @@ static int records(GpuInstance *instance) {
         {"WIN32", {PLATFORM_NATIVE_WINDOW_WIN32, FAKE, FAKE, 0}, unsupported},
         {"WIN32, NULL display", {PLATFORM_NATIVE_WINDOW_WIN32, NULL, FAKE, 0}, invalid},
         {"WIN32, NULL window", {PLATFORM_NATIVE_WINDOW_WIN32, FAKE, NULL, 0}, invalid},
+#ifndef __APPLE__
+        /* Where COCOA is built, the backend would use the pointer. */
         {"COCOA", {PLATFORM_NATIVE_WINDOW_COCOA, NULL, FAKE, 0}, unsupported},
+#endif
         {"COCOA, NULL window", {PLATFORM_NATIVE_WINDOW_COCOA, NULL, NULL, 0}, invalid},
         {"X11, NULL display", {PLATFORM_NATIVE_WINDOW_X11, NULL, NULL, 1}, invalid},
         {"X11, zero window_id", {PLATFORM_NATIVE_WINDOW_X11, FAKE, NULL, 0}, invalid},
@@ -83,6 +84,7 @@ static int driver_lacks(GpuInstance *instance) {
     const Case cases[] = {
         {"X11 the driver lacks", {PLATFORM_NATIVE_WINDOW_X11, FAKE, NULL, 1}, ENGINE_RESULT_NOT_SUPPORTED},
         {"WAYLAND the driver lacks", {PLATFORM_NATIVE_WINDOW_WAYLAND, FAKE, FAKE, 0}, ENGINE_RESULT_NOT_SUPPORTED},
+        {"COCOA the driver lacks", {PLATFORM_NATIVE_WINDOW_COCOA, NULL, FAKE, 0}, ENGINE_RESULT_NOT_SUPPORTED},
     };
     int status = 0;
     for (size_t i = 0; status == 0 && i < sizeof cases / sizeof cases[0]; i++) {
@@ -142,6 +144,11 @@ int main(void) {
     if (status == 0) {
         status = driver_lacks(instance);
     }
+#ifdef __APPLE__
+    if (status == 0) {
+        status = cocoa_cases(instance);
+    }
+#endif
     gpu_instance_destroy(instance);
     if (status == 0) {
         printf("%u native records refused\n", (unsigned)record_reads);

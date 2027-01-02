@@ -141,7 +141,7 @@ export VK_DRIVER_FILES="$(brew --prefix)/etc/vulkan/icd.d/MoltenVK_icd.json"
 ctest --test-dir cmake-build-debug --output-on-failure
 ```
 
-`tools/factory` selects `vulkan` by itself once CMake finds Vulkan. A plain `cmake` configure still defaults to `none`. The validation layer needs no environment variable. The backend renders offscreen only on macOS: it has no Cocoa surface yet, so the application presents nothing there.
+`tools/factory` selects `vulkan` by itself once CMake finds Vulkan. A plain `cmake` configure still defaults to `none`. The validation layer needs no environment variable. The application presents its triangle there; without Vulkan it only opens its window.
 
 ### Vulkan on Windows
 
@@ -182,8 +182,8 @@ The tests in `tests/platform/` and `tests/gpu/` run under these same groups.
 
 ## Status
 
-- **Done**: foundation (result, allocator, logging), the Platform API and its macOS, Linux (Wayland and X11) and Win32 backends. The application opens a window, runs its event loop and, on Linux, presents a triangle through the Vulkan backend.
+- **Done**: foundation (result, allocator, logging), the Platform API and its macOS, Linux (Wayland and X11) and Win32 backends. The application opens a window, runs its event loop and, on Linux and macOS, presents a triangle through the Vulkan backend.
 - **Skeletons**: core and renderer.
-- **In progress**: the GPU API. The Vulkan backend has instance, device, buffers and textures, drawing and presenting to X11 and Wayland windows; Win32 and Cocoa surfaces are [planned](https://github.com/AceVinicius/nayla-game-engine/issues/100). There is no D3D12 or Metal code.
+- **In progress**: the GPU API. The Vulkan backend has instance, device, buffers and textures, drawing and presenting to X11, Wayland and Cocoa windows; Win32 surfaces are [planned](https://github.com/AceVinicius/nayla-game-engine/issues/100). There is no D3D12 or Metal code.
 
 Work is tracked in [GitHub issues](https://github.com/AceVinicius/nayla-game-engine/issues).

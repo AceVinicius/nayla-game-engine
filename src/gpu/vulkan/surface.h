@@ -15,6 +15,7 @@
 typedef enum {
     GPU_VK_SURFACE_X11,
     GPU_VK_SURFACE_WAYLAND,
+    GPU_VK_SURFACE_COCOA,
     GPU_VK_SURFACE_TYPE_COUNT
 } GpuVkSurfaceType;
 
@@ -30,6 +31,13 @@ typedef struct {
     bool broken;    /* a wait found the connection unusable */
 } GpuVkWaylandPacing;
 
+/* GPU-073: the hosting NSView, borrowed, and our reference to its CAMetalLayer.
+ * All zero for another surface type. */
+typedef struct {
+    void *view;
+    void *layer;
+} GpuVkCocoaLayer;
+
 /* GPU-070: all that shared code knows of one window system. Its surface_<type>
  * file defines one as gpu_vk_surface_<type>, and CMakeLists.txt names the types
  * that are built. */
@@ -43,6 +51,9 @@ struct GpuVkSurfaceSystem {
     /* What the surface holds beside `vk`; both NULL if nothing. attach false:
      * no memory, and nothing is left to detach. */
     bool (*attach)(GpuSurface *surface, void *display, void *window);
+    /* Called in every configure before the surface's size is read (GPU-073);
+     * NULL if nothing. */
+    void (*rescale)(const GpuSurface *surface);
     void (*detach)(GpuSurface *surface);
 };
 
@@ -57,6 +68,7 @@ struct GpuSurface {
     const GpuVkSurfaceSystem *system; /* of `type` */
     bool lost; /* GPU-072: sticky, logged when set */
     GpuVkWaylandPacing pacing;
+    GpuVkCocoaLayer cocoa;
     GpuSwapchain *swapchain; /* the live one, or NULL (GPU-080) */
 };
 

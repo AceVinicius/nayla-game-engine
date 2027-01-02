@@ -210,6 +210,9 @@ static EngineResult build_swapchain(GpuSwapchain *swapchain, uint32_t width, uin
     GpuDevice *device = swapchain->device;
     GpuSurface *surface = swapchain->surface;
     release_images(swapchain);
+    if (surface->system->rescale) {
+        surface->system->rescale(surface); /* GPU-073: before the size is read */
+    }
 
     VkSurfaceCapabilitiesKHR capabilities;
     VkResult driver = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(device->physical_device, surface->vk, &capabilities);

@@ -55,7 +55,9 @@ int submit(Rig *rig, GpuTexture *image) {
         CHECK_OK(gpu_cmd_transition_texture(cmd, image, GPU_TEXTURE_STATE_RENDER_TARGET, GPU_TEXTURE_STATE_PRESENT));
     }
     CHECK_OK(gpu_cmd_end(cmd));
+    const uint64_t start = now_ns();
     CHECK_OK(gpu_queue_submit(rig->queue, cmd, &rig->last));
+    rig->submit_ns = now_ns() - start;
     rig->values[rig->next] = rig->last;
     rig->next = (rig->next + 1) % COMMANDS;
     return 0;

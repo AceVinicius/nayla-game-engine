@@ -10,19 +10,26 @@ if(NOT Vulkan_FOUND)
 endif()
 
 # ADR-010: the window-system files, each the only one with its OS headers.
-# Elsewhere than Linux the backend has no surface type yet. GLOBAL: the C17 check
-# in tests/architecture links the same package.
+# Elsewhere than Linux and macOS the backend has no surface type yet. GLOBAL: the
+# C17 check in tests/architecture links the same package.
 set(_surface_types "")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_package(PkgConfig REQUIRED)
   pkg_check_modules(NAYLA_GPU_VK_WSI REQUIRED IMPORTED_TARGET GLOBAL wayland-client x11)
   set(_surface_types x11 wayland)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  # The root CMakeLists.txt enables OBJC for the macOS platform backend.
+  set(_surface_types cocoa)
 endif()
 # Each type: its file, and an entry of the list instance.c expands.
 set(_surface_sources "")
 set(_surface_list "")
 foreach(_type IN LISTS _surface_types)
-  list(APPEND _surface_sources surface_${_type}.c)
+  set(_extension c)
+  if(_type STREQUAL "cocoa")
+    set(_extension m)
+  endif()
+  list(APPEND _surface_sources surface_${_type}.${_extension})
   string(APPEND _surface_list "SURFACE(${_type})")
 endforeach()
 
@@ -45,6 +52,11 @@ target_compile_definitions(engine_gpu_vulkan PRIVATE "NAYLA_GPU_VK_SURFACES=${_s
 if(APPLE)
   cmake_path(GET Vulkan_LIBRARY PARENT_PATH _vulkan_library_dir)
   target_link_options(engine_gpu_vulkan INTERFACE "LINKER:-rpath,${_vulkan_library_dir}")
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  # Manual retain/release, as the platform backend (ADR-011 Decision 1).
+  target_compile_options(engine_gpu_vulkan PRIVATE $<$<COMPILE_LANGUAGE:OBJC>:-fno-objc-arc>)
+  target_link_libraries(engine_gpu_vulkan PRIVATE "-framework AppKit" "-framework QuartzCore")
 endif()
 nayla_target_warnings(engine_gpu_vulkan)
 # <stdatomic.h> (messages.h) needs this from MSVC.
