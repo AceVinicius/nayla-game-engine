@@ -74,8 +74,12 @@ static int records(GpuInstance *instance) {
 /* GPU-070: a complete record of a type whose extension the driver lacks. */
 static int driver_lacks(GpuInstance *instance) {
     const GpuVkSurfaceSystem *systems[GPU_VK_SURFACE_TYPE_COUNT];
-    memcpy(systems, instance->surface_systems, sizeof systems);
-    memset(instance->surface_systems, 0, sizeof instance->surface_systems);
+    /* Element by element: MSVC warns (C4090) when an array of pointers to const
+     * is passed as the void * of memcpy or memset. */
+    for (size_t i = 0; i < GPU_VK_SURFACE_TYPE_COUNT; i++) {
+        systems[i] = instance->surface_systems[i];
+        instance->surface_systems[i] = NULL;
+    }
     const Case cases[] = {
         {"X11 the driver lacks", {PLATFORM_NATIVE_WINDOW_X11, FAKE, NULL, 1}, ENGINE_RESULT_NOT_SUPPORTED},
         {"WAYLAND the driver lacks", {PLATFORM_NATIVE_WINDOW_WAYLAND, FAKE, FAKE, 0}, ENGINE_RESULT_NOT_SUPPORTED},
@@ -84,7 +88,9 @@ static int driver_lacks(GpuInstance *instance) {
     for (size_t i = 0; status == 0 && i < sizeof cases / sizeof cases[0]; i++) {
         status = refused(instance, &cases[i]);
     }
-    memcpy(instance->surface_systems, systems, sizeof systems);
+    for (size_t i = 0; i < GPU_VK_SURFACE_TYPE_COUNT; i++) {
+        instance->surface_systems[i] = systems[i];
+    }
     return status;
 }
 

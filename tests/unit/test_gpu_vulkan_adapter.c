@@ -39,16 +39,16 @@ static int names(void) {
     /* A two-byte character over the cut goes as a whole. */
     char long_name[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE];
     memset(long_name, 'a', sizeof long_name);
-    long_name[254] = (char)0xC3;
-    long_name[255] = (char)0xA9;
+    long_name[254] = '\xC3';
+    long_name[255] = '\xA9';
     info = named(long_name, sizeof long_name, 'a');
     CHECK(strlen(info.name) == 254, "cut inside a character: %u bytes", (unsigned)strlen(info.name));
     /* One that just fits stays. */
-    long_name[253] = (char)0xC3;
-    long_name[254] = (char)0xA9;
+    long_name[253] = '\xC3';
+    long_name[254] = '\xA9';
     long_name[255] = 'a';
     info = named(long_name, sizeof long_name, 'a');
-    CHECK(strlen(info.name) == 255 && info.name[253] == (char)0xC3 && info.name[254] == (char)0xA9, "character lost");
+    CHECK(strlen(info.name) == 255 && info.name[253] == '\xC3' && info.name[254] == '\xA9', "character lost");
 
     /* Not UTF-8: a stray byte, an overlong form, a surrogate, above U+10FFFF,
      * and a sequence with no end. Valid ones beside them survive. */

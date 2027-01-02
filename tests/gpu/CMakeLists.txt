@@ -81,6 +81,14 @@ if(NAYLA_GPU_BACKEND STREQUAL "vulkan")
       RESOURCE_LOCK window_session)
   endif()
 
+  # ADR-013 Decision 5: the Windows loader ignores VK_DRIVER_FILES and
+  # VK_LAYER_PATH at High integrity, as CI runs. Medium lets the three policy
+  # tests below hide the driver and the layer; without it they fail.
+  if(WIN32)
+    add_custom_command(TARGET test_gpu_instance POST_BUILD
+      COMMAND icacls "$<TARGET_FILE:test_gpu_instance>" /setintegritylevel Medium VERBATIM)
+  endif()
+
   # No driver is a failure, and a skip only when declared. The declaration here
   # is the test's subject; CI never makes one for its own GPU tests.
   nayla_add_policy_test(contract/gpu_no_driver test_gpu_instance 1 "FAIL: no adapter was obtained")
