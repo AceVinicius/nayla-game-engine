@@ -107,7 +107,7 @@ nayla-game-engine/
 - CMake 4.3+
 - Bash (on Windows, the one from Git for Windows)
 - Linux: `pkg-config`, `wayland-scanner`, and the development packages of X11 (1.7+), Wayland, `wayland-protocols` (1.31+) and libdecor (0.2.0+)
-- Vulkan backend (the default on Linux): the Vulkan development package (`libvulkan-dev`), or `-DNAYLA_GPU_BACKEND=none` to build without a GPU backend. On macOS it is optional: see [Vulkan on macOS](#vulkan-on-macos)
+- Vulkan backend (the default on Linux): the Vulkan development package (`libvulkan-dev`), or `-DNAYLA_GPU_BACKEND=none` to build without a GPU backend. On macOS and Windows it is optional: see [Vulkan on macOS](#vulkan-on-macos) and [Vulkan on Windows](#vulkan-on-windows)
 
 The CI [workflow](.github/workflows/ci.yml) lists the exact Ubuntu packages.
 
@@ -142,6 +142,18 @@ ctest --test-dir cmake-build-debug --output-on-failure
 ```
 
 `tools/factory` selects `vulkan` by itself once CMake finds Vulkan. A plain `cmake` configure still defaults to `none`. The validation layer needs no environment variable. The backend renders offscreen only on macOS: it has no Cocoa surface yet, so the application presents nothing there.
+
+### Vulkan on Windows
+
+For development only: nothing here is shipped. Install the [LunarG Vulkan SDK](https://vulkan.lunarg.com/sdk/home), which sets `VULKAN_SDK`, brings the validation layer and [installs no driver](https://vulkan.lunarg.com/doc/view/1.4.370.0/windows/getting_started.html): the driver and the loader come with your GPU vendor's driver. Then, from a new Git Bash shell:
+
+```bash
+cmake -S . -B build -DNAYLA_GPU_BACKEND=vulkan
+cmake --build build --config Debug
+ctest --test-dir build -C Debug --output-on-failure
+```
+
+A plain `cmake` configure still defaults to `none`. The build lowers `test_gpu_instance.exe` to Medium integrity, so that the tests that hide the driver and the layer also work from an elevated shell. The backend renders offscreen only on Windows: it has no Win32 surface yet, so the application presents nothing there.
 
 ### Output
 

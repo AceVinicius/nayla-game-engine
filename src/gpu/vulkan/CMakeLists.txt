@@ -4,7 +4,8 @@ find_package(Vulkan)
 if(NOT Vulkan_FOUND)
   message(FATAL_ERROR "NAYLA_GPU_BACKEND=vulkan, but Vulkan was not found. Install the "
     "Vulkan development package (Debian and Ubuntu: libvulkan-dev; macOS with Homebrew: "
-    "vulkan-headers, vulkan-loader and vulkan-validationlayers), or configure with "
+    "vulkan-headers, vulkan-loader and vulkan-validationlayers; Windows: the LunarG "
+    "Vulkan SDK), or configure with "
     "NAYLA_GPU_BACKEND=none to build without a GPU backend.")
 endif()
 

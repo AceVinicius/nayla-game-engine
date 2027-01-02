@@ -16,25 +16,28 @@ typedef struct {
     VkImageLayout layout;
 } ImageUse;
 
-static const ImageUse RENDER_TARGET_USE = {
-    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-    VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-static const ImageUse COPY_SOURCE_USE = {
-    VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL};
+/* Compound literals, each one local to the block that uses it: the 64-bit flags
+ * are `static const` variables, which MSVC takes in no static initializer. */
+#define RENDER_TARGET_USE                                                                                        \
+    ((const ImageUse){VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,                                           \
+                      VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,           \
+                      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL})
+#define COPY_SOURCE_USE                                                                                          \
+    ((const ImageUse){VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,                               \
+                      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL})
 /* A new image, and where its first transition takes it (GPU-045). */
-static const ImageUse NEW_USE = {VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE, VK_IMAGE_LAYOUT_UNDEFINED};
-static const ImageUse FIRST_USE = {
-    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-    VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
-    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+#define NEW_USE ((const ImageUse){VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE, VK_IMAGE_LAYOUT_UNDEFINED})
+#define FIRST_USE                                                                                                \
+    ((const ImageUse){VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,                                                      \
+                      VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,                               \
+                      VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL})
 
 /* A swapchain image in and out of PRESENT. All stages, to chain with the wait on
  * the acquire semaphore; out of PRESENT the contents are undefined (GPU-046). */
-static const ImageUse FROM_PRESENT = {
-    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_NONE, VK_IMAGE_LAYOUT_UNDEFINED};
-static const ImageUse TO_PRESENT = {
-    VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_NONE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR};
+#define FROM_PRESENT                                                                                             \
+    ((const ImageUse){VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_NONE, VK_IMAGE_LAYOUT_UNDEFINED})
+#define TO_PRESENT                                                                                               \
+    ((const ImageUse){VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_NONE, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR})
 
 static void image_barrier(VkCommandBuffer commands, VkImage image, const ImageUse *before, const ImageUse *after) {
     const VkImageMemoryBarrier2 barrier = {
@@ -215,19 +218,19 @@ EngineResult gpu_cmd_end(GpuCommandBuffer *cmd) {
     return result;
 }
 
-/* The use of a state for this texture, or NULL: PRESENT is only for swapchain
+/* The use of a state for this texture, or false: PRESENT is only for swapchain
  * images (GPU-047). */
-static const ImageUse *state_use(const GpuTexture *texture, GpuTextureState state, const ImageUse *present) {
+static bool state_use(const GpuTexture *texture, GpuTextureState state, ImageUse present, ImageUse *out) {
     if (state == GPU_TEXTURE_STATE_PRESENT && texture->swapchain_image) {
-        return present;
+        *out = present;
+    } else if (state == GPU_TEXTURE_STATE_RENDER_TARGET) {
+        *out = RENDER_TARGET_USE;
+    } else if (state == GPU_TEXTURE_STATE_COPY_SOURCE && (texture->desc.usage & GPU_TEXTURE_USAGE_COPY_SOURCE)) {
+        *out = COPY_SOURCE_USE;
+    } else {
+        return false;
     }
-    if (state == GPU_TEXTURE_STATE_RENDER_TARGET) {
-        return &RENDER_TARGET_USE;
-    }
-    if (state == GPU_TEXTURE_STATE_COPY_SOURCE && (texture->desc.usage & GPU_TEXTURE_USAGE_COPY_SOURCE)) {
-        return &COPY_SOURCE_USE;
-    }
-    return NULL;
+    return true;
 }
 
 EngineResult gpu_cmd_transition_texture(GpuCommandBuffer *cmd, GpuTexture *texture, GpuTextureState before, GpuTextureState after) {
@@ -237,14 +240,14 @@ EngineResult gpu_cmd_transition_texture(GpuCommandBuffer *cmd, GpuTexture *textu
     if (!cmd || !texture || texture->device != cmd->device || before == after) {
         return ENGINE_RESULT_INVALID_ARGUMENT;
     }
-    const ImageUse *from = state_use(texture, before, &FROM_PRESENT);
-    const ImageUse *to = state_use(texture, after, &TO_PRESENT);
-    if (!from || !to) {
+    ImageUse from;
+    ImageUse to;
+    if (!state_use(texture, before, FROM_PRESENT, &from) || !state_use(texture, after, TO_PRESENT, &to)) {
         return ENGINE_RESULT_INVALID_ARGUMENT;
     }
     const EngineResult result = require(cmd, GPU_VK_COMMANDS_RECORDING);
     if (result == ENGINE_RESULT_SUCCESS) {
-        image_barrier(cmd->vk, texture->vk, from, to);
+        image_barrier(cmd->vk, texture->vk, &from, &to);
         gpu_vk_device_flush_messages(cmd->device);
     }
     return result;

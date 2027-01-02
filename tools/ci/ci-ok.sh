@@ -1,14 +1,14 @@
 #!/bin/bash
 # Verdict of the whole CI workflow, run by the `ci-ok` job of
 # .github/workflows/ci.yml. Anything not listed here as allowed fails.
-# usage: ci-ok.sh <changes-result> <code> <lint> <ubuntu-debug> <ubuntu-release> <sanitizers> <coverage> <macos> <macos-vulkan> <windows>
+# usage: ci-ok.sh <changes-result> <code> <lint> <ubuntu-debug> <ubuntu-release> <sanitizers> <coverage> <macos> <macos-vulkan> <windows> <windows-vulkan>
 set -uo pipefail
 
 echo "ci-ok: changes='${1-}' code='${2-}' lint='${3-}' jobs='${*:4}'"
 fail() { echo "ci-ok: FAIL: $*"; exit 1; }
 
 # One result per build job of ci.yml; architecture/ci_ok compares the count.
-[ $# -eq 10 ] || fail "expected 10 arguments, got $#"
+[ $# -eq 11 ] || fail "expected 11 arguments, got $#"
 [ "$1" = success ] || fail "changes did not succeed"
 # lint runs on every PR, whatever `code` says.
 [ "$3" = success ] || fail "lint did not succeed"

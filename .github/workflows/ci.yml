@@ -335,7 +335,8 @@ jobs:
             exit 1
           fi
 
-      - name: Install CMake
+      - &install_cmake_windows
+        name: Install CMake
         run: |
           python -m venv "$RUNNER_TEMP/tools"
           "$RUNNER_TEMP/tools/Scripts/pip" install "cmake==$CMAKE_VERSION"
@@ -347,7 +348,8 @@ jobs:
           cmake -S . -B build -A x64 -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
 
       # The image has GCC and Clang too: show which compiler was configured.
-      - name: Check the compiler is MSVC
+      - &check_msvc
+        name: Check the compiler is MSVC
         run: |
           info="$(cat build/CMakeFiles/*/CMakeCCompiler.cmake | tr -d '\r')"
           printf '%s\n' "$info" | grep -E '^set\(CMAKE_C_COMPILER(_ID|_VERSION)? '
@@ -364,11 +366,88 @@ jobs:
             ctest --test-dir build -C "$config" --output-on-failure
           done
 
+  # The Vulkan backend on Windows, offscreen, on Mesa's lavapipe (ADR-013
+  # Decisions 5 and 6). Its own job: `windows` proves that `none` needs no Vulkan
+  # package. The loader is the image's, not pinned, so its version is printed.
+  windows-vulkan:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      VULKAN_SDK_VERSION: "1.4.370.0"
+      # https://sdk.lunarg.com/sdk/sha/1.4.370.0/windows/vulkansdk-windows-X64-1.4.370.0.exe.txt
+      VULKAN_SDK_SHA256: 05b984f7279c82b5e4cee9db326ade1f759230fa07a37f5f1f486f158f3a4102
+      MESA_VERSION: "26.3.3"
+      # The asset digest of https://github.com/pal1000/mesa-dist-win/releases/tag/26.3.3
+      MESA_SHA256: 13e1eac06eae95235d9fc539479e76249aae620073db2a9f3724c25a4d92f48c
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *install_cmake_windows
+
+      # Third-party binaries: nothing is unpacked or run before both digests
+      # match. One check for both files, so the log names every wrong one.
+      - name: Download and check the Vulkan SDK and lavapipe
+        run: |
+          mkdir "$RUNNER_TEMP/download"
+          cd "$RUNNER_TEMP/download"
+          curl -fsSL --retry 3 -o sdk.exe "https://sdk.lunarg.com/sdk/download/$VULKAN_SDK_VERSION/windows/vulkansdk-windows-X64-$VULKAN_SDK_VERSION.exe"
+          curl -fsSL --retry 3 -o mesa.7z "https://github.com/pal1000/mesa-dist-win/releases/download/$MESA_VERSION/mesa3d-$MESA_VERSION-release-msvc.7z"
+          printf '%s  %s\n' "$VULKAN_SDK_SHA256" sdk.exe "$MESA_SHA256" mesa.7z | sha256sum -c -
+
+      # copy_only: the installer unpacks and changes nothing else on the machine.
+      - name: Unpack the Vulkan SDK and lavapipe
+        run: |
+          download="$RUNNER_TEMP/download"
+          sdk="$(cygpath -m "$RUNNER_TEMP/VulkanSDK")"
+          "$download/sdk.exe" --root "$(cygpath -w "$sdk")" --accept-licenses --default-answer \
+            --confirm-command install copy_only=1
+          7z e -bso0 -bsp0 -o"$(cygpath -w "$RUNNER_TEMP/mesa")" "$(cygpath -w "$download/mesa.7z")" \
+            x64/vulkan_lvp.dll x64/lvp_icd.x86_64.json
+          # 7z succeeds when a name matches nothing.
+          test -f "$RUNNER_TEMP/mesa/vulkan_lvp.dll"
+          test -f "$RUNNER_TEMP/mesa/lvp_icd.x86_64.json"
+          test -f "$sdk/Bin/VkLayer_khronos_validation.json"
+          echo "VULKAN_SDK=$sdk" >> "$GITHUB_ENV"
+
+      # The registry, because the loader of an elevated process, as this one is,
+      # ignores the environment variables that name a driver or a layer.
+      - name: Register the driver and the validation layer
+        shell: pwsh
+        run: |
+          $driver = (Resolve-Path "$env:RUNNER_TEMP\mesa\lvp_icd.x86_64.json").Path
+          $layer = (Resolve-Path "$env:VULKAN_SDK\Bin\VkLayer_khronos_validation.json").Path
+          New-Item -Force 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' | Out-Null
+          New-Item -Force 'HKLM:\SOFTWARE\Khronos\Vulkan\ExplicitLayers' | Out-Null
+          New-ItemProperty 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Name $driver -PropertyType DWord -Value 0 | Out-Null
+          New-ItemProperty 'HKLM:\SOFTWARE\Khronos\Vulkan\ExplicitLayers' -Name $layer -PropertyType DWord -Value 0 | Out-Null
+          reg query 'HKLM\SOFTWARE\Khronos\Vulkan' /s
+          "loader: $((Get-Item "$env:SystemRoot\System32\vulkan-1.dll").VersionInfo.FileVersion)"
+
+      - name: Configure
+        run: |
+          cmake --version
+          cmake -S . -B build -A x64 -DNAYLA_GPU_BACKEND=vulkan -DCMAKE_COMPILE_WARNING_AS_ERROR=ON
+
+      - *check_msvc
+
+      # Verbose first: the log shows the adapter the tests used.
+      - name: Build and test (Debug, Release)
+        run: |
+          for config in Debug Release; do
+            cmake --build build --config "$config" --parallel
+            ctest --test-dir build -C "$config" -R '^contract/gpu_(instance|offscreen|triangle|validation_error|no_validation|no_driver|no_driver_declared)$' -V --no-tests=error
+            ctest --test-dir build -C "$config" --output-on-failure
+          done
+
   # The one check to require: every other job must be listed in `needs` and
   # passed to the script (architecture/ci_ok). `always()`, because a skipped job
   # would pass as a required check.
   ci-ok:
-    needs: [changes, lint, ubuntu-debug, ubuntu-release, sanitizers, coverage, macos, macos-vulkan, windows]
+    needs: [changes, lint, ubuntu-debug, ubuntu-release, sanitizers, coverage, macos, macos-vulkan, windows, windows-vulkan]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -387,4 +466,5 @@ jobs:
           MACOS: ${{ needs.macos.result }}
           MACOS_VULKAN: ${{ needs.macos-vulkan.result }}
           WINDOWS: ${{ needs.windows.result }}
-        run: tools/ci/ci-ok.sh "$CHANGES" "$CODE" "$LINT" "$UBUNTU_DEBUG" "$UBUNTU_RELEASE" "$SANITIZERS" "$COVERAGE" "$MACOS" "$MACOS_VULKAN" "$WINDOWS"
+          WINDOWS_VULKAN: ${{ needs.windows-vulkan.result }}
+        run: tools/ci/ci-ok.sh "$CHANGES" "$CODE" "$LINT" "$UBUNTU_DEBUG" "$UBUNTU_RELEASE" "$SANITIZERS" "$COVERAGE" "$MACOS" "$MACOS_VULKAN" "$WINDOWS" "$WINDOWS_VULKAN"
