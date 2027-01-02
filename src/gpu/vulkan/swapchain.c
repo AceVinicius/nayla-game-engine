@@ -624,9 +624,7 @@ EngineResult gpu_swapchain_present(GpuSwapchain *swapchain, GpuSwapchainStatus *
         flush(swapchain);
         return ENGINE_RESULT_NOT_SUPPORTED;
     }
-    (void)&present_image;
-    *out_status = GPU_SWAPCHAIN_STATUS_READY;
-    const EngineResult result = ENGINE_RESULT_SUCCESS;
+    const EngineResult result = present_image(swapchain, out_status);
     flush(swapchain);
     return result;
 }
